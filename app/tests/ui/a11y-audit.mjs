@@ -13,6 +13,10 @@
  *     and rename a pin, measure, outline, zoom, rotate, change a filter, export a snapshot) and checks
  *     the focus is never lost on <body> after a menu or dialog closes and that Tab always leaves the slide.
  *
+ * A11Y_TARGET=web (`npm run test:a11y:web`) audits the web build instead (`vite --mode web`, src/lib/platform/web.ts):
+ * no Tauri stand-in; the same two slides come as a static tile tree (catalog.json, info.json, tiles) served by
+ * the test, the library opens by itself, and snapshots download.
+ *
  * It exits 1 when axe finds a violation or a keyboard check fails. Stops only the server it started.
  */
 import { spawn } from "node:child_process";
@@ -29,6 +33,11 @@ if (PORT === 1420 || PORT === 1437) throw new Error("ports 1420 and 1437 belong 
 const BASE = process.env.A11Y_URL || `http://localhost:${PORT}/`;
 const TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"];
 const verbose = process.argv.includes("--verbose");
+const WEB = process.env.A11Y_TARGET === "web";
+/** web build: where the test serves its tile tree (VITE_TILE_ROOT of the dev server it starts) */
+const WEB_TILES = "/a11y-tiles";
+/** the folder the audit opens: the fake one, or the web build's library */
+const FOLDER = WEB ? "/Slide Library" : "/Course";
 
 // ---------------------------------------------------------------- dev server
 
@@ -44,7 +53,12 @@ async function up(url) {
 async function startServer() {
   if (process.env.A11Y_URL) return;
   if (await up(BASE)) throw new Error(`port ${PORT} is busy; set A11Y_PORT to a free port`);
-  server = spawn("npx", ["vite", "--port", String(PORT), "--strictPort"], { cwd: appDir, stdio: "ignore", detached: true });
+  server = spawn("npx", ["vite", "--port", String(PORT), "--strictPort", ...(WEB ? ["--mode", "web"] : [])], {
+    cwd: appDir,
+    stdio: "ignore",
+    detached: true,
+    env: WEB ? { ...process.env, VITE_TILE_ROOT: WEB_TILES } : process.env,
+  });
   for (let i = 0; i < 100; i++) {
     if (await up(BASE)) return;
     await sleep(200);
@@ -131,16 +145,6 @@ function tauriMock({ tileBase }) {
   let cb = 0;
   const callbacks = new Map();
   window.__SV_TILE_BASE__ = tileBase;
-  // the app's own module instances: after an edit Vite serves them as /src/x.ts?t=…, a different module
-  window.__svMod = (p) => {
-    const hit = performance
-      .getEntriesByType("resource")
-      .map((e) => e.name)
-      .filter((n) => new URL(n).pathname === p)
-      .pop();
-    return import(/* @vite-ignore */ hit ?? p);
-  };
-  window.__SV_A11Y_AUDIT__ = { saved: [] };
   window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
   window.__TAURI_INTERNALS__ = {
     metadata: { currentWindow: { label: "main" }, currentWebview: { windowLabel: "main", label: "main" } },
@@ -218,6 +222,65 @@ function tauriMock({ tileBase }) {
   };
 }
 
+/** both targets: the app's module instances, and what the audit saw saved */
+function auditHooks() {
+  // the app's own module instances: after an edit Vite serves them as /src/x.ts?t=…, a different module
+  window.__svMod = (p) => {
+    const hit = performance
+      .getEntriesByType("resource")
+      .map((e) => e.name)
+      .filter((n) => new URL(n).pathname === p)
+      .pop();
+    return import(/* @vite-ignore */ hit ?? p);
+  };
+  window.__SV_A11Y_AUDIT__ = { saved: [] };
+}
+
+// ---------------------------------------------------------------- the web build's tile tree (A11Y_TARGET=web)
+
+const WEB_SLIDES = [
+  { slug: "Kidney", name: "Kidney.ndpi", dir: "", vendor: "hamamatsu", bytes: 9.1e8 },
+  { slug: "Liver", name: "Liver.svs", dir: "Liver", vendor: "aperio", bytes: 4.2e8 },
+];
+const A11Y_PIN = `<?xml version="1.0" encoding="utf-8" standalone="yes"?>
+<annotations>
+	<ndpviewstate id="1">
+		<title>Q1</title>
+		<details/>
+		<coordformat>nanometers</coordformat>
+		<lens>10</lens>
+		<x>0</x><y>0</y><z>0</z>
+		<showtitle>1</showtitle>
+		<showhistogram>0</showhistogram>
+		<showlineprofile>0</showlineprofile>
+		<annotation type="pin" displayname="AnnotatePin" color="#00ff00">
+			<x>100000</x><y>-50000</y>
+			<icon>pingreen</icon><stricon>iconpingreen</stricon>
+		</annotation>
+	</ndpviewstate>
+</annotations>
+`;
+/** catalog.json, info.json and tiles for WEB_SLIDES (null: 404) */
+function webTileTree(path, tile) {
+  const W = 40000, H = 30000;
+  if (path.endsWith("/catalog.json"))
+    return { json: { tileSize: 512, bytes: 1.33e9, slides: WEB_SLIDES.map((s) => ({ ...s, width: W, height: H, mppX: 0.25, mppY: 0.25, calibrated: true, tiles: 1 })) } };
+  const m = path.match(/\/slides\/([^/]+)\/info\.json$/);
+  if (m) {
+    const s = WEB_SLIDES.find((x) => x.slug === m[1]);
+    if (!s) return null;
+    return {
+      json: {
+        name: s.name, tileSize: 512, maxLevel: Math.ceil(Math.log2(Math.max(W, H))), tileFormat: "jpg", tiles: 1, bytes: s.bytes,
+        format: "openslide", vendor: s.vendor, width: W, height: H, mppX: 0.25, mppY: 0.25, calibrated: true, xOffsetNm: 0, yOffsetNm: 0,
+        levels: [{ width: W, height: H, downsample: 1 }], zPlanes: [{ index: 0, offsetNm: 0, label: "0" }], associated: [], associatedFiles: [],
+        timePoints: [], series: [], seriesIndex: 0, seriesKind: "Image",
+      },
+    };
+  }
+  return path.endsWith(".jpg") ? { body: tile } : null;
+}
+
 // ---------------------------------------------------------------- reporting
 
 const results = [];
@@ -271,20 +334,37 @@ async function main() {
   try {
     const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 }, reducedMotion: "reduce" });
     const tileBase = new URL("/__tiles", BASE).href;
-    await ctx.addInitScript(tauriMock, { tileBase });
+    await ctx.addInitScript(auditHooks);
+    if (!WEB) await ctx.addInitScript(tauriMock, { tileBase });
     // tiles: any small JPEG will do
     const tile = Buffer.from(
       "/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wAALCAABAAEBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAAA//EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AN//Z",
       "base64",
     );
     await ctx.route(`${tileBase}/**`, (r) => r.fulfill({ status: 200, contentType: "image/jpeg", body: tile }));
+    if (WEB)
+      await ctx.route(`${new URL(WEB_TILES, BASE).href}/**`, (r) => {
+        const got = webTileTree(new URL(r.request().url()).pathname, tile);
+        if (!got) return r.fulfill({ status: 404, body: "not found" });
+        return got.json ? r.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(got.json) }) : r.fulfill({ status: 200, contentType: "image/jpeg", body: got.body });
+      });
 
     const page = await ctx.newPage();
     const errors = [];
     page.on("pageerror", (e) => errors.push(String(e)));
+    // the web build has no save dialog: snapshots download
+    page.on("download", () => void page.evaluate(() => window.__SV_A11Y_AUDIT__.saved.push("download")).catch(() => {}));
     await page.goto(BASE);
     await page.waitForSelector(".app-shell");
     await sleep(500);
+    if (WEB) {
+      // the web build keeps annotation files in the browser: give Kidney its pin, as the fake folder has
+      await page.evaluate(async (xml) => {
+        const { platform } = await window.__svMod("/src/lib/platform/index.ts");
+        await platform.writeText("/Slide Library/Kidney.ndpi.ndpa", xml, false);
+      }, A11Y_PIN);
+      check(await page.evaluate(async () => (await window.__svMod("/src/lib/platform/index.ts")).platform.target === "web"), "the page runs the web platform");
+    }
 
     // ============ axe on every screen (A11Y_ONLY=keys skips it, A11Y_ONLY=axe skips the keyboard walk)
     const only = process.env.A11Y_ONLY;
@@ -301,7 +381,7 @@ async function axeScreens(ctx, page) {
     await audit(page, "start screen");
 
     // open the folder and the first slide (keyboard: covered below; here the quick way)
-    await page.evaluate(async () => (await window.__svMod("/src/lib/browser.ts")).openFolder("/Course"));
+    await page.evaluate(async (f) => (await window.__svMod("/src/lib/browser.ts")).openFolder(f), FOLDER);
     await page.waitForSelector('[role="treeitem"]');
     await audit(page, "slide browser with a folder");
     await page.evaluate(async () => {
@@ -398,7 +478,7 @@ async function axeScreens(ctx, page) {
     await prefs.evaluate(async () => (await window.__svMod("/src/lib/settings.ts")).useSettings.getState().setSection("a11y", { highContrast: "off", textScale: 2 }));
     await page.reload();
     await page.waitForSelector(".app-shell");
-    await page.evaluate(async () => (await window.__svMod("/src/lib/browser.ts")).openFolder("/Course"));
+    await page.evaluate(async (f) => (await window.__svMod("/src/lib/browser.ts")).openFolder(f), FOLDER);
     await page.waitForSelector('[role="treeitem"]');
     await page.evaluate(async () => {
       const { useStore } = await window.__svMod("/src/lib/store.ts");
@@ -425,12 +505,14 @@ async function keyboardWalk(page) {
   await sleep(500);
   const st = (f) => page.evaluate(f);
 
-  // open a folder: Tab to the Open folder button, Enter
-  const found = await tabUntil(page, () => /open (a )?folder|choose (a )?folder/i.test(document.activeElement?.textContent || document.activeElement?.getAttribute("aria-label") || ""));
-  check(found, "Tab reaches 'Open folder'");
-  if (verbose) console.log("     on:", await focused(page));
-  if (found) await page.keyboard.press("Enter");
-  else await st(async () => (await window.__svMod("/src/lib/browser.ts")).openFolder("/Course"));
+  // open a folder: Tab to the Open folder button, Enter (the web build opens its library by itself)
+  if (!WEB) {
+    const found = await tabUntil(page, () => /open (a )?folder|choose (a )?folder/i.test(document.activeElement?.textContent || document.activeElement?.getAttribute("aria-label") || ""));
+    check(found, "Tab reaches 'Open folder'");
+    if (verbose) console.log("     on:", await focused(page));
+    if (found) await page.keyboard.press("Enter");
+    else await page.evaluate(async (f) => (await window.__svMod("/src/lib/browser.ts")).openFolder(f), FOLDER);
+  }
   await page.waitForSelector('[role="treeitem"]', { timeout: 5000 });
 
   // open a slide: Tab into the tree, arrows to the slide, Enter
@@ -595,12 +677,12 @@ async function keyboardWalk(page) {
     if (!(await st(() => !!document.activeElement?.closest?.(".modal")))) stayed = false;
   }
   check(stayed, "Tab stays inside the open dialog");
-  const saveBtn = await tabUntil(page, () => /^(save|export)/i.test(document.activeElement?.textContent?.trim() || ""), 20);
-  check(saveBtn, "Tab reaches the dialog's Save button");
+  const saveBtn = await tabUntil(page, () => /^(save|export|download)/i.test(document.activeElement?.textContent?.trim() || ""), 20);
+  check(saveBtn, "Tab reaches the dialog's Save (web: Download) button");
   if (saveBtn) {
     await page.keyboard.press("Enter");
     await sleep(1500);
-    check(await st(() => window.__SV_A11Y_AUDIT__.saved.some((s) => s === "save_png" || s === "write_bytes")), "the snapshot is saved");
+    check(await st(() => window.__SV_A11Y_AUDIT__.saved.some((s) => s === "save_png" || s === "write_bytes" || s === "download")), "the snapshot is saved");
   } else await page.keyboard.press("Escape");
   await sleep(200);
   check(!(await st(() => !!document.querySelector(".modal"))), "the dialog closes");

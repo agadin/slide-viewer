@@ -7,7 +7,8 @@
  */
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useStore } from "../lib/store";
-import { basename, revealFile } from "../lib/backend";
+import { basename, platform, revealFile } from "../lib/backend";
+import { importNdpaFile } from "../lib/autosave";
 import { fireMenu } from "../lib/menu";
 import {
   kindLabel,
@@ -22,7 +23,7 @@ import {
 } from "../lib/annotations";
 import { PIN_COLORS } from "../lib/ndpa";
 import type { Annotation, SaveState } from "../lib/types";
-import { IconExport, IconPencil, IconTrash } from "./icons";
+import { IconExport, IconImport, IconPencil, IconTrash } from "./icons";
 import "./annotations/annotations.css";
 import { annotationRowName, colorName } from "../lib/announce"; // a11y(semantics)
 
@@ -49,6 +50,7 @@ export function AnnotationPanel() {
   const dups = useMemo(() => duplicateTitles(items), [items]);
   const dupIds = useMemo(() => new Set([...dups.values()].flat()), [dups]);
   const listRef = useRef<HTMLUListElement>(null);
+  const uploadRef = useRef<HTMLInputElement>(null);
 
   // keep the selected row in view (selection usually comes from the slide)
   useEffect(() => {
@@ -106,7 +108,7 @@ export function AnnotationPanel() {
       {items.length === 0 ? (
         <p className="ann-empty">
           Press <span className="kbd">P</span> and click to place a pin, then type its title (for example <i>Q1</i>). <span className="kbd">R</span> measures,{" "}
-          <span className="kbd">F</span> <span className="kbd">C</span> <span className="kbd">B</span> draw shapes. Everything saves automatically next to the slide.
+          <span className="kbd">F</span> <span className="kbd">C</span> <span className="kbd">B</span> draw shapes. Everything saves automatically {platform.can.saveToDisk ? "next to the slide" : "in this browser"}.
         </p>
       ) : (
         <ul className="ann-list" ref={listRef} aria-label="Annotations">
@@ -130,14 +132,38 @@ export function AnnotationPanel() {
           {save === "error" ? `Not saved: ${saveError ?? "unknown error"}` : SAVE_TEXT[save] || (filePath ? basename(filePath) : "")}
         </span>
         <span className="grow" />
-        {filePath && save !== "idle" && save !== "dirty" && (
+        {platform.can.revealFile && filePath && save !== "idle" && save !== "dirty" && (
           <button className="tbtn" onClick={() => void revealFile(filePath)} title={filePath}>
             Show file
           </button>
         )}
-        <button className="tbtn" onClick={() => fireMenu("export_ndpa")} title="Save a copy of this slide's annotations (.ndpa) somewhere else">
-          <IconExport /> Export .ndpa…
+        <button
+          className="tbtn"
+          onClick={() => fireMenu("export_ndpa")}
+          title={platform.can.saveToDisk ? "Save a copy of this slide's annotations (.ndpa) somewhere else" : "Download this slide's annotations as an .ndpa file (opens in NDP.view2)"}
+        >
+          <IconExport /> {platform.can.saveToDisk ? "Export .ndpa…" : "Download .ndpa"}
         </button>
+        {platform.can.importNdpa && (
+          <>
+            <input
+              ref={uploadRef}
+              type="file"
+              accept=".ndpa,application/xml,text/xml"
+              hidden
+              aria-hidden
+              tabIndex={-1}
+              onChange={(e) => {
+                const f = e.currentTarget.files?.[0];
+                e.currentTarget.value = "";
+                if (f) void importNdpaFile(f);
+              }}
+            />
+            <button className="tbtn" onClick={() => uploadRef.current?.click()} title="Replace this slide's annotations with an .ndpa file from your computer">
+              <IconImport /> Import .ndpa…
+            </button>
+          </>
+        )}
       </div>
     </div>
   );

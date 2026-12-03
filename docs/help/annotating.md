@@ -85,6 +85,14 @@ There's no Save button. A second after each change, the annotations for the slid
 - If an `.ndpa` file can't be read, the panel says so, and the app won't overwrite it.
 - An `.ndpa` file you were given (by your instructor, or saved from NDP.view2) opens with the slide automatically when it has the matching name. Everything in it is shown, and anything Slide Viewer doesn't understand is kept unchanged when it saves.
 
+### In the web version
+
+The web version of Slide Viewer shows the course's slide library in your browser. There are no files next to the slides there, so annotations are saved in the browser instead, still automatically and per slide: they're there when you come back in the same browser, but not on another computer or after you clear the browser's site data.
+
+- **Download .ndpa** (at the bottom of the Annotations tab) saves the slide's annotations as an `.ndpa` file, named after the slide (`VMS104.ndpi.ndpa`). It opens in NDP.view2 and in the desktop app.
+- **Import .ndpa…** loads an `.ndpa` file from your computer onto the open slide, replacing the annotations it has.
+- Snapshots download as PNG files. Only the slides in the library can be opened, each with one focal plane.
+
 ## Working with NDP.view2
 
 Files go both ways. NDP.view2 opens annotations made here, and Slide Viewer opens annotations made in NDP.view2: pins, rulers, freehand outlines, circles and rectangles. Open freehand lines and arrows from NDP.view2 are shown too; arrows can be renamed, recoloured and deleted but not moved. Positions are stored in nanometres from the centre of the glass slide, as NDP.view2 does, so a pin lands on the same cell in both programs.

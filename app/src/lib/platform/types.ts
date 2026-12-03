@@ -47,12 +47,19 @@ export interface Capabilities {
   readonly helpWindow: boolean;
   /** check for and install app updates */
   readonly updater: boolean;
+  /** annotations live in the host (the browser), not in files the user can reach: offer "Import .ndpa…" (upload) */
+  readonly importNdpa: boolean;
 }
 
 export interface Platform {
   /** which build this is; for diagnostics only, use `can` for behaviour */
   readonly target: "desktop" | "web";
   readonly can: Capabilities;
+  /**
+   * A fixed slide library the host provides (the web build's catalog), as a folder path for `scanFolder`.
+   * The browser opens it at start instead of asking for a folder. null when the user picks folders (desktop).
+   */
+  readonly library: string | null;
 
   // ---- slides
   /** `series`: which image of a multi-image file (SlideInfo.series); 0 = the default one */

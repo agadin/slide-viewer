@@ -235,12 +235,13 @@ export function Browser() {
     void rescan();
   });
 
-  // reopen the last folder (and slide) at launch
+  // reopen the last folder (and slide) at launch; a host with a fixed library (the web build) opens that
   useEffect(() => {
     const s = useSettings.getState().s.browser;
-    if (restoredOnce || !platform.can.openFolder || useStore.getState().browser.root || !s.reopenLastFolder || !s.lastFolder) return;
+    const start = platform.library ?? (platform.can.openFolder && s.reopenLastFolder ? s.lastFolder : null);
+    if (restoredOnce || useStore.getState().browser.root || !start) return;
     restoredOnce = true;
-    void openFolder(s.lastFolder, { restoring: true }).then(() => {
+    void openFolder(start, { restoring: true }).then(() => {
       const st = useStore.getState();
       const last = useSettings.getState().s.browser.lastSlide;
       if (!useSettings.getState().s.browser.reopenLastSlide || !last || st.slide.path) return;
@@ -481,16 +482,18 @@ export function Browser() {
               menu: {
                 x: r.left,
                 y: r.bottom + 4,
-                items: [
-                  { label: "Choose Folder…", shortcut: "⌘O", onSelect: () => void openFolder() },
-                  { label: "Open a Single Slide…", shortcut: "⇧⌘O", disabled: !platform.can.openFile, onSelect: () => void openSingleFile() },
-                  "sep",
-                  { label: "Rescan This Folder", shortcut: "⌘R", onSelect: () => fireMenu("rescan_folder") },
-                ],
+                items: platform.can.openFolder
+                  ? [
+                      { label: "Choose Folder…", shortcut: "⌘O", onSelect: () => void openFolder() },
+                      { label: "Open a Single Slide…", shortcut: "⇧⌘O", disabled: !platform.can.openFile, onSelect: () => void openSingleFile() },
+                      "sep",
+                      { label: "Rescan This Folder", shortcut: "⌘R", onSelect: () => fireMenu("rescan_folder") },
+                    ]
+                  : [{ label: "Reload the Slide List", shortcut: "⌘R", onSelect: () => fireMenu("rescan_folder") }],
               },
             });
           }}
-          title={`${b.root}\nClick to choose another folder or open a single slide`}
+          title={platform.can.openFolder ? `${b.root}\nClick to choose another folder or open a single slide` : "The slide library"}
         >
           <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden>
             <path d="M1.5 4.5v8h13v-7h-7l-1.5-1.5h-4.5z" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round" />
@@ -535,9 +538,15 @@ export function Browser() {
       {b.error && (
         <div className="br-status warn" role="alert">
           <span>{b.error}</span>
-          <button className="btn ghost" onClick={() => void openFolder()}>
-            Choose Folder…
-          </button>
+          {platform.can.openFolder ? (
+            <button className="btn ghost" onClick={() => void openFolder()}>
+              Choose Folder…
+            </button>
+          ) : (
+            <button className="btn ghost" onClick={() => void rescan()}>
+              Try Again
+            </button>
+          )}
           {platform.can.openFile && (
             <button className="btn ghost" onClick={() => void openSingleFile()}>
               Open a Slide…
@@ -622,6 +631,19 @@ async function openSingleFile() {
 
 function BrowserEmpty() {
   const error = useStore((s) => s.browser.error);
+  if (!platform.can.openFolder)
+    return (
+      <div className="br-empty">
+        <h3>Slide library</h3>
+        <p className="muted small">{error ? "The slide list didn't load." : "Loading the slide list…"}</p>
+        {platform.library && error && (
+          <button className="btn light" onClick={() => void openFolder(platform.library!)}>
+            Try Again
+          </button>
+        )}
+        {error && <p className="warn small">{error}</p>}
+      </div>
+    );
   return (
     <div className="br-empty">
       <svg width="34" height="34" viewBox="0 0 16 16" aria-hidden className="br-empty-ic">

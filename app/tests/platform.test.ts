@@ -21,16 +21,21 @@ test("platform: only src/lib/platform/desktop* imports the Tauri packages", () =
   ok(all.some((f) => allowed(f) && fs.readFileSync(f, "utf8").includes("@tauri-apps/api/core")), "desktop.ts holds the Tauri calls");
 });
 
-test("platform: the web stub implements everything the desktop one does", () => {
+test("platform: the web platform implements everything the desktop one does", () => {
   eq(Object.keys(web).sort(), Object.keys(desktop).sort(), "same methods");
   eq(Object.keys(web.can).sort(), Object.keys(desktop.can).sort(), "same capabilities");
-  ok(Object.values(web.can).every((v) => v === false), "every web capability is off in the stub");
+  eq(
+    Object.entries(web.can).filter(([, v]) => v).map(([k]) => k),
+    ["importNdpa"],
+    "on the web only .ndpa import is on (no folders, file pickers, disk, windows, menus or updates)",
+  );
   eq([desktop.target, web.target], ["desktop", "web"], "targets");
 });
 
 test("platform: outside the app the desktop capabilities are off (as hasTauri was)", () => {
   ok(!("__TAURI_INTERNALS__" in window), "test window has no Tauri");
   ok(Object.values(desktop.can).every((v) => v === false), "no capability claims the app");
+  eq(desktop.library, null, "the desktop has no fixed library (folders are picked)");
 });
 
 test("platform: the web build swaps the platform and refuses Tauri packages", () => {

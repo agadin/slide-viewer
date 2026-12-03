@@ -6,7 +6,8 @@
  *  - autosave settings.annotations.autosaveMs after the last change (annotations.save === "dirty"), atomic
  *    with a .bak (writeText(path, xml, true)); a failed write next to the slide falls back to app data;
  *  - registers a flusher so slide switches, quit and updates never lose edits;
- *  - "Export .ndpa…" (menu export_ndpa) writes a copy wherever the user picks.
+ *  - "Export .ndpa…" (menu export_ndpa) writes a copy wherever the user picks (downloads it in the web build);
+ *  - "Import .ndpa…" (web build, platform.can.importNdpa) replaces the slide's annotations with an uploaded file.
  * A file that can't be parsed is never overwritten: the panel says so, and Export still works.
  */
 import { useEffect } from "react";
@@ -16,6 +17,7 @@ import { useSettings } from "./settings";
 import { useMenuEvent } from "./menu";
 import { emptyNdpa, loadNdpa, serializeNdpa, type NdpaDocument } from "./ndpa";
 import { useAnnUi } from "./annotations";
+import { downloadBytes } from "./download";
 import type { Annotation, AnnotationPaths } from "./types";
 
 /** largest .ndpa we read (real ones are a few KB; freehand outlines can be bigger) */
@@ -114,11 +116,16 @@ export async function saveNow(): Promise<void> {
   }
 }
 
-/** "Export .ndpa…": write the current annotations to a file the user picks */
+/** "Export .ndpa…": write the current annotations to a file the user picks (a download where the host has no files) */
 export async function exportNdpa(): Promise<void> {
   const st = useStore.getState();
   if (!st.slide.path) return;
   const name = `${backend.basename(st.slide.path)}.ndpa`;
+  if (!backend.platform.can.saveToDisk) {
+    downloadBytes(name, new TextEncoder().encode(serializeNdpa(docOf(), st.annotations.items)), "application/xml");
+    st.setUi({ toast: { text: `Downloaded ${name}`, kind: "info" } });
+    return;
+  }
   const picked = await backend.pickSavePath(name, [{ name: "NDP.view annotations", extensions: ["ndpa"] }]);
   if (!picked) return;
   const path = backend.withExt(picked, "ndpa");
@@ -129,6 +136,36 @@ export async function exportNdpa(): Promise<void> {
     st.setUi({ toast: { text: `Export failed: ${e}`, kind: "error" } });
   }
 }
+
+/**
+ * "Import .ndpa…" (platform.can.importNdpa: annotations live in the browser): replace the open slide's
+ * annotations with the file's. The file's XML becomes the document, so everything in it is kept when
+ * saving; the undo history is cleared (its items belong to the old document). Returns false when cancelled
+ * or the file can't be read.
+ */
+export async function importNdpaText(text: string, name: string): Promise<boolean> {
+  const st = useStore.getState();
+  if (!st.slide.info) return false;
+  let r: ReturnType<typeof loadNdpa>;
+  try {
+    if (new TextEncoder().encode(text).length > MAX_NDPA_BYTES) throw new Error("the file is too large");
+    r = loadNdpa(text);
+  } catch (e) {
+    st.setUi({ toast: { text: `Couldn't import ${name}: ${e instanceof Error ? e.message : e}`, kind: "error" } });
+    return false;
+  }
+  const n = st.annotations.items.length;
+  const what = (k: number) => `${k} annotation${k === 1 ? "" : "s"}`;
+  if (n && typeof confirm === "function" && !confirm(`Replace the ${what(n)} on this slide with the ${what(r.items.length)} in ${name}?`)) return false;
+  if (ctx && ctx.slidePath === st.slide.path) ctx.blocked = false;
+  useAnnUi.setState({ hidden: [], loadError: null, jump: null });
+  st.setAnnotations({ items: r.items, doc: r.doc, selection: [], undo: [], redo: [], save: "dirty", saveError: null });
+  st.setUi({ toast: { text: `Imported ${what(r.items.length)} from ${name}`, kind: "info" } });
+  return true;
+}
+
+/** read an uploaded file and import it (see importNdpaText) */
+export const importNdpaFile = async (file: File) => importNdpaText(await file.text(), file.name);
 
 /** mounted once by App.tsx */
 export function useAnnotationFile(): void {

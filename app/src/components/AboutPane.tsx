@@ -46,9 +46,11 @@ export function AboutPane() {
         <button className="btn" onClick={() => void showHelp("shortcuts")}>
           Keyboard shortcuts
         </button>
-        <button className="btn" onClick={checkUpdates} disabled={checking} title="The result shows in the main window">
-          {checking ? "Checking…" : "Check for Updates…"}
-        </button>
+        {platform.can.updater && (
+          <button className="btn" onClick={checkUpdates} disabled={checking} title="The result shows in the main window">
+            {checking ? "Checking…" : "Check for Updates…"}
+          </button>
+        )}
         <button className="btn" onClick={() => void openExternal(`${REPO}/releases`)}>
           What's new ↗
         </button>

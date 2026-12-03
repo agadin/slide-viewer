@@ -21,6 +21,7 @@ import "./a11y-visual.test";
 import "./a11y-audit.test";
 // ==== web-demo: platform seam ====
 import "./platform.test";
+import "./web-platform.test";
 // ==== end web-demo ====
 
 await run();

@@ -33,7 +33,9 @@ export const platform: Platform = {
     get updater() {
       return inRealApp();
     },
+    importNdpa: false,
   },
+  library: null,
 
   // ---- slides
   openSlide: (path: string, series = 0) => invoke<SlideInfo>("open_slide", { path, series }),
