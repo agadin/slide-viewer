@@ -307,7 +307,9 @@ test("ndpa: delete removes nodes, keeps the rest", () => {
 });
 
 test("ndpa: new annotations are NDP.view-formatted and MSG-compatible", () => {
-  const base = files()[0] ? loadNdpa(read(files()[0])) : { doc: emptyNdpa(), items: [] as Annotation[] };
+  // a plain NDP.view export (probe files in test-data carry extra attributes on the root)
+  const plain = files().find((f) => read(f).includes("?>\n<annotations>\n\t<ndpviewstate"));
+  const base = plain ? loadNdpa(read(plain)) : { doc: emptyNdpa(), items: [] as Annotation[] };
   let items = [...base.items];
   const add = (a: Annotation) => (items = [...items, a]);
   const mk = (kind: Annotation["kind"], pts: { x: number; y: number }[], o: Partial<Parameters<typeof makeAnnotation>[2]> = {}) =>
