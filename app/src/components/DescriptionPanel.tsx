@@ -15,6 +15,7 @@ import { parseAnnLink } from "../lib/ndpa";
 import { linkMarkdown, linkTarget } from "../lib/description";
 import { followLink, kindLabel, setDescription, updateAnnotation, useAnnUi } from "../lib/annotations";
 import { IconPencil } from "./icons";
+import { useSettings } from "../lib/settings";
 import type { Annotation } from "../lib/types";
 import "./annotations/annotations.css";
 
@@ -23,7 +24,9 @@ export function DescriptionPanel() {
   const description = useStore((s) => s.annotations.description);
   const items = useStore((s) => s.annotations.items);
   const blocked = useAnnUi((s) => s.loadError);
-  const [editing, setEditing] = useState(false);
+  const linkColor = useSettings((s) => s.s.annotations.linkColor);
+  // opened empty (Annotations ▸ Add description): straight into writing one
+  const [editing, setEditing] = useState(() => !description.trim());
   // every keystroke goes to the store (autosave waits for a pause), so switching slides mid-edit loses nothing
   const draft = description;
   const [pick, setPick] = useState<{ start: number; end: number; hide: boolean } | null>(null);
@@ -82,8 +85,9 @@ export function DescriptionPanel() {
     if (n !== null) {
       const a = linkTarget(href, useStore.getState().annotations.items);
       if (a) followLink(a.id);
-      else useStore.getState().setUi({ toast: { text: "That annotation isn't on this slide any more.", kind: "info" } });
+      else useStore.getState().setUi({ toast: { text: `There's no annotation ${n} on this slide (it may have been deleted).`, kind: "info" } });
     } else if (/^https?:\/\//.test(href)) void openExternal(href);
+    else useStore.getState().setUi({ toast: { text: `“${href}” isn't a link to an annotation. Use Edit ▸ Link… to make one.`, kind: "info" } });
   };
   const linkProps = (href: string) => {
     if (parseAnnLink(href) === null) return undefined;
@@ -107,7 +111,7 @@ export function DescriptionPanel() {
           )}
         </div>
         {description.trim() ? (
-          <div className="desc-body">{renderMarkdown(doc, { image: () => undefined, onLink, linkProps })}</div>
+          <div className="desc-body" style={{ ["--desc-link" as string]: linkColor }}>{renderMarkdown(doc, { image: () => undefined, onLink, linkProps })}</div>
         ) : (
           <p className="ann-empty">
             No description yet. <b>Edit</b> to write notes about this slide, with links that take you to its pins and shapes, or to hidden ones that only
@@ -141,6 +145,8 @@ export function DescriptionPanel() {
           onClick={() => {
             setPick(null);
             setEditing(false);
+            // nothing written: the tab goes away again
+            if (!useStore.getState().annotations.description.trim()) useStore.getState().setUi({ panelTab: "annotations" });
           }}
         >
           Done

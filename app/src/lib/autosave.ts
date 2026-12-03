@@ -73,6 +73,10 @@ export async function loadAnnotationFile(slidePath: string) {
   const description = a.description || doc.description;
   const dirty = a.items.length > 0 || description !== doc.description;
   useStore.getState().setAnnotations({ items: [...items, ...a.items], doc, description, filePath: write, undo: [], redo: [], save: dirty ? "dirty" : "idle", saveError: null });
+  // a slide that comes with a description opens on it; the Description tab only exists when there is one
+  const ui = useStore.getState().ui;
+  if (description.trim()) useStore.getState().setUi({ panelOpen: true, panelTab: "description" });
+  else if (ui.panelTab === "description") useStore.getState().setUi({ panelTab: "annotations" });
 }
 
 /** write the current annotations now (no-op when nothing changed) */

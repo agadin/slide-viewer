@@ -116,6 +116,7 @@ test("link-only: our additions never use a name MSG's reader looks for below a v
 test("links: #ann:<id> syntax, and the Markdown the Link button writes", () => {
   eq(parseAnnLink("#ann:12"), 12, "an annotation link");
   eq(parseAnnLink(" #ann:3 "), 3, "spaces around it are fine");
+  for (const h of ["#pin:7", "#area:7", "#Shape:7", "#annotation:7"]) eq(parseAnnLink(h), 7, `hand-written spelling ${h}`);
   for (const h of ["#ann:", "#ann:x", "https://example.com", "#ann:1:2", "other.md#ann:1"]) eq(parseAnnLink(h), null, `not one: ${h}`);
   const a = { title: "Glom", kind: "pin" as const, ndpaId: 4 };
   eq(linkMarkdown("the [renal] corpuscle", a), "[the renal corpuscle](#ann:4)", "selected words; brackets dropped");

@@ -235,12 +235,23 @@
 .desc-body a {
   color: var(--accent);
 }
-/* a link to a link-only annotation: dashed, like something not on the slide yet */
-.desc-body a.hidden-target {
+/* links to annotations: bold words in the link colour (Preferences ▸ Pins & shapes), underlined on hover */
+.desc-body a.desc-link {
+  color: var(--desc-link, var(--accent));
+  font-weight: 700;
+  text-decoration: none;
+  cursor: pointer;
+}
+.desc-body a.desc-link:hover {
+  text-decoration: underline;
+}
+/* a link to a link-only annotation: its hover underline is dashed, like something not on the slide yet */
+.desc-body a.hidden-target:hover {
   text-decoration-style: dashed;
 }
-.desc-body a.missing {
+.desc-body a.desc-link.missing {
   color: var(--tx-3, var(--tx-2));
+  font-weight: 400;
   text-decoration: line-through;
 }
 .desc-edit {

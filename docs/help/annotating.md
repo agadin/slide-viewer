@@ -67,13 +67,13 @@ The **Annotations** tab in the right-hand panel lists everything on the slide, w
 
 ## Slide descriptions
 
-The **Description** tab in the right-hand panel holds notes about the whole slide: what it shows and what to look for. Words in it can be links to the slide's pins and shapes. Click one and the slide goes to it and selects it.
+A slide can have a description: notes about the whole slide, what it shows and what to look for. When it has one, a **Description** tab appears in the right-hand panel and the slide opens on it. Words in **bold colour** are links to the slide's pins and shapes. Click one and the slide goes to it and selects it. You can change the link colour in **Preferences ▸ Pins & shapes**.
 
 A pin or shape can also be **link-only**: it stays hidden until someone clicks a link to it, so a description can ask "Where is the macula densa?" and show the answer on request. **Esc** hides it again.
 
 To write one:
 
-1. Open the **Description** tab and choose **Edit**. While you edit, link-only pins and shapes are shown so you can work on them.
+1. In the **Annotations** tab choose **Add description** (or, if the slide already has one, **Edit** in the **Description** tab). While you edit, link-only pins and shapes are shown so you can work on them.
 2. Type the text. You can use **bold** (`**bold**`), *italic* (`*italic*`), lists (`- item`) and headings (`# Heading`).
 3. To make a link, select some words and choose **Link…**. Then click a pin or shape on the slide, or pick it from the list. Tick **Hide it until the link is clicked** to make it link-only. In the text, a link is the words in square brackets followed by the annotation's number, such as `[the glomerulus]` then `(#ann:3)`.
 4. Choose **Done**. The description saves with the annotations, like everything else.

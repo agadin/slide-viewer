@@ -49,6 +49,7 @@ export function AnnotationPanel() {
   const revealed = useAnnUi((s) => s.revealed);
   const notice = useAnnUi((s) => s.notice);
   const loadError = useAnnUi((s) => s.loadError);
+  const hasDescription = useStore((s) => !!s.annotations.description.trim());
   const dups = useMemo(() => duplicateTitles(items), [items]);
   const dupIds = useMemo(() => new Set([...dups.values()].flat()), [dups]);
   const listRef = useRef<HTMLUListElement>(null);
@@ -74,6 +75,15 @@ export function AnnotationPanel() {
           <b>{listed.length ? `${listed.length} annotation${listed.length === 1 ? "" : "s"}` : "No annotations"}</b>
         </h2>
         <span className="grow" />
+        {!hasDescription && !loadError && (
+          <button
+            className="tbtn"
+            title="Write notes about the whole slide, with links to its pins and shapes"
+            onClick={() => useStore.getState().setUi({ panelTab: "description" })}
+          >
+            Add description
+          </button>
+        )}
         {linkOnly > 0 && (
           <button
             className={`tbtn ${showLinkOnly ? "on" : ""}`}

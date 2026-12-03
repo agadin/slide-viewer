@@ -153,9 +153,10 @@ export const SV_LINKONLY = "svlinkonly";
 
 /** a description link to an annotation, by its ndpviewstate id: "#ann:12" */
 export const annLink = (ndpaId: number) => `#ann:${ndpaId}`;
-/** the ndpviewstate id a description link points to (null: not an annotation link) */
+/** the ndpviewstate id a description link points to (null: not an annotation link). We write #ann:N;
+ *  #pin:N, #area:N, #shape:N and #annotation:N are read too, for descriptions written by hand */
 export function parseAnnLink(href: string): number | null {
-  const m = /^#ann:(\d+)$/.exec(href.trim());
+  const m = /^#(?:ann|annotation|pin|area|shape):(\d+)$/i.exec(href.trim());
   return m ? Number(m[1]) : null;
 }
 
