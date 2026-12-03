@@ -16,7 +16,7 @@ import { useViewer } from "../../lib/viewerContext";
 import { useStore } from "../../lib/store";
 import { useSettings } from "../../lib/settings";
 import { useMenuEvent } from "../../lib/menu";
-import { basename, dirname, hasTauri, joinPath, pickSavePath, savePng, slideRegion, withExt } from "../../lib/backend";
+import { basename, dirname, joinPath, platform, pickSavePath, savePng, slideRegion, withExt } from "../../lib/backend";
 import { applyFiltersToCanvas } from "../../lib/filters/pipeline";
 import { paintAnnotations } from "../../lib/annotations";
 import type { ViewerCoords } from "../../lib/viewerContext";
@@ -214,7 +214,7 @@ export function Snapshot() {
     try {
       const name = snapshotName(slidePath);
       let path: string | null = null;
-      if (hasTauri) {
+      if (platform.can.saveToDisk) {
         path = await pickSavePath(slidePath ? joinPath(dirname(slidePath), name) : name, [{ name: "PNG image", extensions: ["png"] }]);
         if (!path) return;
         path = withExt(path, "png");
@@ -309,7 +309,7 @@ export function Snapshot() {
           Cancel
         </button>
         <button className="btn light" onClick={() => void save()} disabled={busy} autoFocus>
-          {busy ? "Saving…" : hasTauri ? "Save…" : "Download"}
+          {busy ? "Saving…" : platform.can.saveToDisk ? "Save…" : "Download"}
         </button>
       </div>
     </Modal>

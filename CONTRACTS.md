@@ -77,6 +77,13 @@ pub struct SlideInfo { id, path, tile_size, max_level, #[serde(flatten)] source:
 
 ## 4. Tauri commands (all registered in lib.rs) — JS wrappers in `src/lib/backend.ts`
 
+The wrappers go through the platform seam (`src/lib/platform/`, issue #4): `types.ts` is the `Platform` interface,
+`desktop.ts` calls these commands and the Tauri plugins (the only file allowed to import `@tauri-apps/*`;
+`tests/platform.test.ts` checks), `web.ts` is the web build's implementation. `index.ts` exports the desktop one;
+`vite build --mode web` (`npm run build:web`, or `VITE_TARGET=web`) swaps in `web.ts` and fails on any
+`@tauri-apps` import. Features ask `platform.can.*` (openFolder, openFile, saveToDisk, revealFile, nativeMenu,
+preferencesWindow, helpWindow, updater) rather than which target they are in.
+
 | Command (JS wrapper) | Args → result | Delegates to | Owner |
 |---|---|---|---|
 | `open_slide` (`openSlide`) | `path` → `SlideInfo` | `SlideRegistry::open` | formats |
@@ -97,7 +104,8 @@ pub struct SlideInfo { id, path, tile_size, max_level, #[serde(flatten)] source:
 
 Image `format`: `"jpeg"` (default) | `"png"` | `"rgba"` (raw `w*h*4`, for `new ImageData`).
 Other JS helpers in backend.ts: `pickFolder`, `pickSavePath`, `revealFile`, `openExternal`, `showHelp`, `tileUrl`,
-`basename`/`dirname`/`joinPath`/`withExt`, `isMac`, `hasTauri`.
+`basename`/`dirname`/`joinPath`/`withExt`, `isMac`, `hasTauri`, `platform` (events, windows, updater: `platform.listen`,
+`emit`, `setFullscreen`, `closeWindow`, `appVersion`, `checkForUpdate`, `relaunch`).
 
 **Annotation files:** primary `<slide>.ndpa` next to the slide (`VMS104.ndpi.ndpa`); if `primaryWritable` is false,
 use `fallback` (`<appData>/annotations/<fnv64(folder)>/<name>.ndpa`). Writes: `writeText(path, xml, true)`.

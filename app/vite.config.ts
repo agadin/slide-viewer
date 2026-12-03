@@ -4,10 +4,28 @@ import react from "@vitejs/plugin-react";
 import process from "node:process";
 const host = process.env.TAURI_DEV_HOST;
 
+const platformDir = new URL("./src/lib/platform/", import.meta.url).pathname;
+
 // https://vite.dev/config/
-export default defineConfig(() => ({
+export default defineConfig(({ mode }) => {
+  // which platform (src/lib/platform) this build runs on: desktop (Tauri) unless VITE_TARGET=web or --mode web
+  const target: "desktop" | "web" = (process.env.VITE_TARGET || (mode === "web" ? "web" : "desktop")) === "web" ? "web" : "desktop";
+  return {
+  define: { "import.meta.env.VITE_TARGET": JSON.stringify(target) },
+  build: target === "web" ? { outDir: "dist-web" } : {},
   plugins: [
     react(),
+    {
+      // the web build swaps the desktop platform for the web one and refuses any Tauri package
+      name: "platform-target",
+      enforce: "pre" as const,
+      resolveId(source: string, importer: string | undefined) {
+        if (target !== "web") return null;
+        if (source.startsWith("@tauri-apps/")) this.error(`the web build must not import ${source} (from ${importer}); go through src/lib/platform`);
+        if (source === "./desktop" && importer?.startsWith(platformDir) && importer.endsWith("/index.ts")) return `${platformDir}web.ts`;
+        return null;
+      },
+    },
     {
       // the help wiki lives outside the app folder: watch it so new articles and images appear in dev
       name: "watch-help-docs",
@@ -40,4 +58,5 @@ export default defineConfig(() => ({
       ignored: ["**/src-tauri/**"],
     },
   },
-}));
+  };
+});

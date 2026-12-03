@@ -6,7 +6,7 @@
  * Owner: browser (CONTRACTS.md). Logic: lib/browser.ts; thumbnails: lib/thumbs.ts.
  */
 import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type RefObject } from "react";
-import { basename, hasTauri, isMac, revealFile, supportedExtensions } from "../lib/backend";
+import { basename, isMac, platform, revealFile, supportedExtensions } from "../lib/backend";
 import {
   allDirs,
   buildRows,
@@ -238,7 +238,7 @@ export function Browser() {
   // reopen the last folder (and slide) at launch
   useEffect(() => {
     const s = useSettings.getState().s.browser;
-    if (restoredOnce || !hasTauri || useStore.getState().browser.root || !s.reopenLastFolder || !s.lastFolder) return;
+    if (restoredOnce || !platform.can.openFolder || useStore.getState().browser.root || !s.reopenLastFolder || !s.lastFolder) return;
     restoredOnce = true;
     void openFolder(s.lastFolder, { restoring: true }).then(() => {
       const st = useStore.getState();
@@ -483,7 +483,7 @@ export function Browser() {
                 y: r.bottom + 4,
                 items: [
                   { label: "Choose Folder…", shortcut: "⌘O", onSelect: () => void openFolder() },
-                  { label: "Open a Single Slide…", shortcut: "⇧⌘O", disabled: !hasTauri, onSelect: () => void openSingleFile() },
+                  { label: "Open a Single Slide…", shortcut: "⇧⌘O", disabled: !platform.can.openFile, onSelect: () => void openSingleFile() },
                   "sep",
                   { label: "Rescan This Folder", shortcut: "⌘R", onSelect: () => fireMenu("rescan_folder") },
                 ],
@@ -538,7 +538,7 @@ export function Browser() {
           <button className="btn ghost" onClick={() => void openFolder()}>
             Choose Folder…
           </button>
-          {hasTauri && (
+          {platform.can.openFile && (
             <button className="btn ghost" onClick={() => void openSingleFile()}>
               Open a Slide…
             </button>
@@ -606,14 +606,12 @@ export function Browser() {
 /** Open a single slide file (not from the browsed folder). */
 async function openSingleFile() {
   try {
-    const { open } = await import("@tauri-apps/plugin-dialog");
     const exts = await supportedExtensions().catch(() => [] as string[]);
-    const p = await open({
-      multiple: false,
+    const p = await platform.pickFile({
       title: "Open a slide",
       filters: exts.length ? [{ name: "Slides and images", extensions: exts.map((e) => e.replace(/^\./, "")) }] : undefined,
     });
-    if (typeof p === "string") {
+    if (p) {
       void useStore.getState().openSlide(p);
       if (useSettings.getState().s.browser.hideOnOpenFile) useStore.getState().setUi({ sidebarOpen: false });
     }
@@ -636,7 +634,7 @@ function BrowserEmpty() {
       <button className="btn light" onClick={() => void openFolder()}>
         Choose Folder…
       </button>
-      {hasTauri && (
+      {platform.can.openFile && (
         <button className="btn ghost" onClick={() => void openSingleFile()}>
           Open a Single Slide…
         </button>

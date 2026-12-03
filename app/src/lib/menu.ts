@@ -3,8 +3,7 @@
  * (CONTRACTS.md). Handle the ones your feature owns with `useMenuEvent` in your own component.
  */
 import { useEffect, useRef } from "react";
-import { listen } from "@tauri-apps/api/event";
-import { hasTauri } from "./backend";
+import { platform } from "./platform";
 
 export type MenuId =
   | "open_folder" // browser
@@ -30,11 +29,10 @@ export function useMenuEvent(id: MenuId, cb: () => void) {
   useEffect(() => {
     const local = (e: Event) => (e as CustomEvent<string>).detail === id && ref.current();
     window.addEventListener("sv-menu", local);
-    let un: Promise<() => void> | null = null;
-    if (hasTauri) un = listen<string>("menu", ({ payload }) => payload === id && ref.current());
+    const un = platform.listen<string>("menu", (payload) => payload === id && ref.current());
     return () => {
       window.removeEventListener("sv-menu", local);
-      void un?.then((f) => f());
+      void un.then((f) => f());
     };
   }, [id]);
 }

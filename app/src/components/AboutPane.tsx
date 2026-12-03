@@ -1,8 +1,7 @@
 import { useEffect, useState } from "react";
 import iconUrl from "../../../docs/icon.png";
 import pkg from "../../package.json";
-import { emit } from "@tauri-apps/api/event";
-import { openExternal, showHelp } from "../lib/backend";
+import { openExternal, platform, showHelp } from "../lib/backend";
 
 const REPO = "https://github.com/agadin/slide-viewer";
 
@@ -12,8 +11,8 @@ export function AboutPane() {
   const [version, setVersion] = useState<string>(pkg.version);
   const [checking, setChecking] = useState(false);
   useEffect(() => {
-    import("@tauri-apps/api/app")
-      .then((m) => m.getVersion())
+    platform
+      .appVersion()
       .then(setVersion)
       .catch(() => {});
   }, []);
@@ -22,7 +21,7 @@ export function AboutPane() {
     // the main window owns the update banner; ask it to check (the same as the menu item)
     setChecking(true);
     try {
-      await emit("menu", "check_updates");
+      await platform.emit("menu", "check_updates");
     } catch {
       /* not in the app */
     }

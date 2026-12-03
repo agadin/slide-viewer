@@ -14,7 +14,7 @@ import { Browser } from "./components/Browser";
 import { AnnotationPanel } from "./components/AnnotationPanel";
 import { AdjustPanel } from "./components/AdjustPanel";
 import { IconSliders } from "./components/icons";
-import { basename, isMac, openPreferencesWindow, showHelp } from "./lib/backend";
+import { basename, isMac, openPreferencesWindow, platform, showHelp } from "./lib/backend";
 import { useStore, type PanelTab } from "./lib/store";
 import { useSettings } from "./lib/settings";
 import { useMenuEvent } from "./lib/menu";
@@ -58,8 +58,8 @@ export default function App() {
   // Preferences ▸ Viewing ▸ open full screen (read once at launch)
   useEffect(() => {
     if (!useSettings.getState().s.viewer.openFullScreen) return;
-    void import("@tauri-apps/api/window")
-      .then(({ getCurrentWindow }) => getCurrentWindow().setFullscreen(true))
+    void platform
+      .setFullscreen(true)
       .catch(() => {
         /* not in the app */
       });
