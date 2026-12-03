@@ -78,7 +78,7 @@ To write one:
 3. To make a link, select some words and choose **Link…**. Then click a pin or shape on the slide, or pick it from the list. Tick **Hide it until the link is clicked** to make it link-only. In the text, a link is the words in square brackets followed by the annotation's number, such as `[the glomerulus]` then `(#ann:3)`.
 4. Choose **Done**. The description saves with the annotations, like everything else.
 
-You can also make any annotation link-only: select it in the **Annotations** tab and tick **Show only from description links**. Link-only annotations are left out of the list. The **link-only** button at the top of the list shows them.
+You can also make any annotation link-only: select it in the **Annotations** tab and tick **Hide until a description link shows it**. Link-only annotations are left out of the list. The **link-only** button at the top of the list shows them.
 
 > The description and the link-only setting are saved in the slide's `.ndpa` file, so they travel with it. NDP.view2 doesn't show them, and it shows link-only pins as ordinary pins. Delete these annotations before you hand in an `.ndpa` for an exam: the grader counts every pin in the file.
 

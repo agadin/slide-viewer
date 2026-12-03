@@ -35,6 +35,13 @@ const EyeIcon = ({ off }: { off: boolean }) => (
   </svg>
 );
 
+/** the notes box grows with its text (up to its max-height, then it scrolls) */
+const fitNotes = (t: HTMLTextAreaElement | null) => {
+  if (!t) return;
+  t.style.height = "auto";
+  t.style.height = `${t.scrollHeight + 2}px`;
+};
+
 const SAVE_TEXT: Record<SaveState, string> = { idle: "", dirty: "Unsaved changes…", saving: "Saving…", saved: "Saved", error: "Not saved" };
 
 export function AnnotationPanel() {
@@ -311,13 +318,15 @@ function Row({
           placeholder="Notes (saved with the annotation)"
           aria-label={`Notes for ${name}`}
           defaultValue={a.details}
+          ref={fitNotes}
+          onInput={(e) => fitNotes(e.currentTarget)}
           onClick={(e) => e.stopPropagation()}
           onKeyDown={(e) => e.stopPropagation()}
           onBlur={(e) => e.currentTarget.value !== a.details && updateAnnotation(a.id, { details: e.currentTarget.value })}
         />
       )}
       {selected && (
-        <label className="ann-linkonly" onClick={(e) => e.stopPropagation()} title="Hidden on the slide until a link in the Description is clicked">
+        <label className="ann-linkonly" onClick={(e) => e.stopPropagation()} title="For quizzes: it stays off the slide and out of this list until someone clicks a link to it in the Description">
           <input
             type="checkbox"
             checked={!!a.linkOnly}
@@ -328,8 +337,7 @@ function Row({
               if (on && !ui.revealed.includes(a.id)) useAnnUi.setState({ revealed: [...ui.revealed, a.id] });
               updateAnnotation(a.id, { linkOnly: on || undefined });
             }}
-          /> Show only from
-          description links
+          /> Hide until a description link shows it
         </label>
       )}
     </li>
