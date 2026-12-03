@@ -27,3 +27,6 @@ test-data/
 /test-data
 app/node_modules
 app/src-tauri/frameworks
+
+# web demo tiles (course material, issue #4)
+web-tiles/
