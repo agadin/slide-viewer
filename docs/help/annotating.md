@@ -65,6 +65,23 @@ The **Annotations** tab in the right-hand panel lists everything on the slide, w
 - The selected row has a **Notes** box, saved with the annotation. NDP.view2 shows these as the annotation's details.
 - If two annotations have the same title, a warning appears. That's fine for notes, but for an exam each question should have one pin.
 
+## Slide descriptions
+
+The **Description** tab in the right-hand panel holds notes about the whole slide: what it shows and what to look for. Words in it can be links to the slide's pins and shapes. Click one and the slide goes to it and selects it.
+
+A pin or shape can also be **link-only**: it stays hidden until someone clicks a link to it, so a description can ask "Where is the macula densa?" and show the answer on request. **Esc** hides it again.
+
+To write one:
+
+1. Open the **Description** tab and choose **Edit**. While you edit, link-only pins and shapes are shown so you can work on them.
+2. Type the text. You can use **bold** (`**bold**`), *italic* (`*italic*`), lists (`- item`) and headings (`# Heading`).
+3. To make a link, select some words and choose **Link…**. Then click a pin or shape on the slide, or pick it from the list. Tick **Hide it until the link is clicked** to make it link-only. In the text, a link is the words in square brackets followed by the annotation's number, such as `[the glomerulus]` then `(#ann:3)`.
+4. Choose **Done**. The description saves with the annotations, like everything else.
+
+You can also make any annotation link-only: select it in the **Annotations** tab and tick **Show only from description links**. Link-only annotations are left out of the list. The **link-only** button at the top of the list shows them.
+
+> The description and the link-only setting are saved in the slide's `.ndpa` file, so they travel with it. NDP.view2 doesn't show them, and it shows link-only pins as ordinary pins. Delete these annotations before you hand in an `.ndpa` for an exam: the grader counts every pin in the file.
+
 ## Exam answers
 
 For a practical exam, your instructor asks you to put pins on particular structures and hand in your annotation files. Slide Viewer writes the same files as NDP.view2, and they're graded the same way.

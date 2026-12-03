@@ -13,6 +13,7 @@ import { Toolbar } from "./components/Toolbar";
 import { Browser } from "./components/Browser";
 import { AnnotationPanel } from "./components/AnnotationPanel";
 import { AdjustPanel } from "./components/AdjustPanel";
+import { DescriptionPanel } from "./components/DescriptionPanel";
 import { IconSliders } from "./components/icons";
 import { basename, isMac, openPreferencesWindow, showHelp } from "./lib/backend";
 import { useStore, type PanelTab } from "./lib/store";
@@ -24,6 +25,7 @@ import { useAnnouncements } from "./lib/announce"; // a11y(semantics)
 
 const TABS: { id: PanelTab; label: string }[] = [
   { id: "annotations", label: "Annotations" },
+  { id: "description", label: "Description" },
   { id: "adjust", label: "Adjust" },
 ];
 
@@ -120,7 +122,7 @@ export default function App() {
       <aside className="sv-panel" id="sv-panel" aria-label="Image panel">
         <PanelTabs tab={ui.panelTab} onTab={(t) => setUi({ panelTab: t })} />
         <div className="sv-panel-body" role="tabpanel" id={`sv-tabpanel-${ui.panelTab}`} aria-labelledby={`sv-tab-${ui.panelTab}`}>
-          {ui.panelTab === "annotations" ? <AnnotationPanel /> : <AdjustPanel />}
+          {ui.panelTab === "annotations" ? <AnnotationPanel /> : ui.panelTab === "description" ? <DescriptionPanel /> : <AdjustPanel />}
         </div>
       </aside>
 

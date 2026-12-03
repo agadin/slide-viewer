@@ -17,6 +17,7 @@ import OpenSeadragon from "openseadragon";
 import { useViewer, useViewerFrame } from "../../lib/viewerContext";
 import { useStore } from "../../lib/store";
 import { useSettings } from "../../lib/settings";
+import { concealedIds, useAnnUi } from "../../lib/annotations";
 import { slideOverview } from "../../lib/backend";
 import { imageFromNav, navFromImage, navLayout, type NavLayout } from "./viewMath";
 import type { Pt } from "../../lib/coords";
@@ -120,8 +121,9 @@ export function Navigator() {
     ctx.restore();
     // pins
     ctx.fillStyle = "#00ff00";
+    const off = new Set(concealedIds(itemsRef.current));
     for (const a of itemsRef.current) {
-      if (!a.points.length) continue;
+      if (!a.points.length || off.has(a.id)) continue;
       const p = navFromImage(L, coords.nmToImage(a.points[0]));
       ctx.fillStyle = a.color || "#00ff00";
       ctx.fillRect(p.x - 1.5, p.y - 1.5, 3, 3);
@@ -146,7 +148,11 @@ export function Navigator() {
 
   useViewerFrame(draw);
   // layout effect: the canvas gets its real size before the browser paints (no 300×150 flash)
-  useLayoutEffect(draw, [draw, items, rotation]);
+  // hidden and link-only annotations are left off the map too
+  const hidden = useAnnUi((s) => s.hidden);
+  const revealed = useAnnUi((s) => s.revealed);
+  const showLinkOnly = useAnnUi((s) => s.showLinkOnly);
+  useLayoutEffect(draw, [draw, items, rotation, hidden, revealed, showLinkOnly]);
 
   // ---- move (drag the grip) and resize (drag the corner); clamped to the slide area
   const wrapRect = () => cardRef.current?.parentElement?.getBoundingClientRect() ?? null;

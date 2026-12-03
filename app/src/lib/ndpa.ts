@@ -116,10 +116,12 @@ export interface NdpaDocument {
   parsed: string[];
   /** largest ndpviewstate id in the file */
   maxId: number;
+  /** the slide description (Markdown) as read from the file's <svdescription>; "" = none */
+  description: string;
 }
 
 /** what the item looked like when it was read: only fields that differ from this are written */
-type Snapshot = Pick<Annotation, "title" | "details" | "color" | "points" | "radiusNm" | "closed" | "pinStyle">;
+type Snapshot = Pick<Annotation, "title" | "details" | "color" | "points" | "radiusNm" | "closed" | "pinStyle" | "linkOnly">;
 /** `Annotation.source` for an item read from the file */
 interface OrigSource {
   kind: "orig";
@@ -136,7 +138,26 @@ interface NewSource {
 
 export const NDPA_DECL = '<?xml version="1.0" encoding="utf-8" standalone="yes"?>';
 /** a document for a slide that has no .ndpa yet (NDP.view's declaration and trailing newlines) */
-export const emptyNdpa = (): NdpaDocument => ({ text: "", prolog: `${NDPA_DECL}\n`, epilog: "\n\n", parsed: [], maxId: 0 });
+export const emptyNdpa = (): NdpaDocument => ({ text: "", prolog: `${NDPA_DECL}\n`, epilog: "\n\n", parsed: [], maxId: 0, description: "" });
+
+/**
+ * Slide Viewer's own additions to the format. NDP.view2 doesn't write them; MSG's reader and ours skip
+ * elements they don't know. Their names must never be one MSG's reader looks for anywhere below a
+ * viewstate (point, x, y, title, details, annotation, ndpviewstate): an extra <point> inside an
+ * annotation would move the place MSG reports for it.
+ *  - <svdescription> (first child of <annotations>): the slide description, Markdown;
+ *  - <svlinkonly>1</svlinkonly> (in an ndpviewstate): its annotation is shown only from a description link.
+ */
+export const SV_DESCRIPTION = "svdescription";
+export const SV_LINKONLY = "svlinkonly";
+
+/** a description link to an annotation, by its ndpviewstate id: "#ann:12" */
+export const annLink = (ndpaId: number) => `#ann:${ndpaId}`;
+/** the ndpviewstate id a description link points to (null: not an annotation link) */
+export function parseAnnLink(href: string): number | null {
+  const m = /^#ann:(\d+)$/.exec(href.trim());
+  return m ? Number(m[1]) : null;
+}
 
 /** `source` for an annotation made in this app (lens = the objective magnification it was made at) */
 export const newSource = (lens: number | null, z = 0): NewSource => ({ kind: "new", lens, z });
@@ -319,7 +340,8 @@ function readAnnotation(vs: Element, ann: Element): Omit<Annotation, "id" | "ndp
   const color = normColor(ann.getAttribute("color")) ?? "#00ff00";
   const titleEl = child(vs, "title");
   const detailsEl = child(vs, "details");
-  const base = { title: titleEl ? text(titleEl) : "", details: detailsEl ? text(detailsEl) : "", color, ndpType, displayName };
+  const linkOnly = text(child(vs, SV_LINKONLY)) === "1";
+  const base = { title: titleEl ? text(titleEl) : "", details: detailsEl ? text(detailsEl) : "", color, ndpType, displayName, ...(linkOnly ? { linkOnly } : {}) };
   const x = numOf(child(ann, "x")), y = numOf(child(ann, "y"));
   const pts = pointsOf(ann);
   const special = text(child(ann, "specialtype")).toLowerCase();
@@ -374,6 +396,7 @@ const snapshot = (a: Snapshot): Snapshot => ({
   details: a.details,
   color: a.color,
   pinStyle: a.pinStyle,
+  linkOnly: a.linkOnly,
   points: a.points.map((p) => ({ ...p })),
   radiusNm: a.radiusNm,
   closed: a.closed,
@@ -414,7 +437,8 @@ export function loadNdpa(xml: string): { doc: NdpaDocument; items: Annotation[] 
       items.push({ id: `a${uid()}${items.length}`, ndpaId, ...a, source });
     });
   });
-  return { doc: { text: xml, prolog, epilog, parsed, maxId }, items };
+  const descEl = child(d.documentElement, SV_DESCRIPTION);
+  return { doc: { text: xml, prolog, epilog, parsed, maxId, description: descEl ? (descEl.textContent ?? "") : "" }, items };
 }
 
 // ---------------------------------------------------------------- writing
@@ -473,6 +497,11 @@ function applyEdits(vs: Element, ann: Element, a: Annotation, o: Snapshot) {
     const iconEl = child(ann, "icon"), strEl = child(ann, "stricon");
     if (iconEl) iconEl.textContent = icon;
     if (strEl) strEl.textContent = `icon${icon}`;
+  }
+  if (!!a.linkOnly !== !!o.linkOnly) {
+    const el = child(vs, SV_LINKONLY);
+    if (a.linkOnly) setChildText(vs, SV_LINKONLY, "1");
+    else if (el) removeIndented(el);
   }
   const geom = !samePoints(a.points, o.points) || !sameNum(a.radiusNm, o.radiusNm) || a.closed !== o.closed;
   if (!geom) return;
@@ -568,8 +597,24 @@ function viewstateSpec(a: Annotation, id: number): Spec {
       ["showhistogram", {}, "0"],
       ["showlineprofile", {}, "0"],
       annotationSpec(a),
+      ...(a.linkOnly ? ([[SV_LINKONLY, {}, "1"]] as Spec[]) : []),
     ],
   ];
+}
+
+/** set, replace or remove the slide description (first child of the root, so it reads first in the file) */
+function writeDescription(root: Element, md: string) {
+  const el = child(root, SV_DESCRIPTION);
+  if (!md.trim()) {
+    if (el) removeIndented(el);
+    return;
+  }
+  if (el) el.textContent = xmlSafe(md);
+  else {
+    const n = root.ownerDocument.createElement(SV_DESCRIPTION);
+    n.textContent = xmlSafe(md);
+    insertAfterIndented(root, null, n);
+  }
 }
 
 const isOrig = (s: unknown): s is OrigSource => !!s && typeof s === "object" && (s as OrigSource).kind === "orig";
@@ -584,7 +629,7 @@ export function nextNdpaId(doc: NdpaDocument | null | undefined, items: readonly
  * byte-identical; deleted ones are removed (an emptied ndpviewstate goes with them); new items are
  * appended as ndpviewstates with fresh increasing ids, formatted like NDP.view's own.
  */
-export function serializeNdpa(doc: NdpaDocument | null | undefined, items: readonly Annotation[]): string {
+export function serializeNdpa(doc: NdpaDocument | null | undefined, items: readonly Annotation[], description?: string): string {
   const base = doc ?? emptyNdpa();
   const d = parseXml(base.text || "<annotations>\n</annotations>");
   const root = d.documentElement;
@@ -621,5 +666,6 @@ export function serializeNdpa(doc: NdpaDocument | null | undefined, items: reado
     used.add(id);
     appendIndented(root, build(d, viewstateSpec(a, id), childIndent(root)));
   }
+  if (description !== undefined && description !== base.description) writeDescription(root, description);
   return base.prolog + new XMLSerializer().serializeToString(root) + base.epilog;
 }

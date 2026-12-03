@@ -4,6 +4,7 @@
  * the eye hides it from view (not saved); × deletes. The selected row also edits its notes (NDP.view's
  * "details"). A soft warning appears when two annotations share a title (exam answers should be unique).
  * The footer shows the save state, where the file is, and "Export .ndpa…".
+ * Link-only annotations (shown only from a Description link) are left out unless revealed or "N link-only" is on.
  */
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useStore } from "../lib/store";
@@ -44,6 +45,8 @@ export function AnnotationPanel() {
   const saveError = useStore((s) => s.annotations.saveError);
   const filePath = useStore((s) => s.annotations.filePath);
   const hidden = useAnnUi((s) => s.hidden);
+  const showLinkOnly = useAnnUi((s) => s.showLinkOnly);
+  const revealed = useAnnUi((s) => s.revealed);
   const notice = useAnnUi((s) => s.notice);
   const loadError = useAnnUi((s) => s.loadError);
   const dups = useMemo(() => duplicateTitles(items), [items]);
@@ -59,21 +62,34 @@ export function AnnotationPanel() {
   if (!info) return <div className="ann-panel"><p className="ann-empty">Open a slide to see its pins and shapes.</p></div>;
 
   const dupTitles = [...dups.keys()].map((k) => items.find((a) => a.title.trim().toLowerCase() === k)?.title.trim() ?? k);
-  const allHidden = items.length > 0 && items.every((a) => hidden.includes(a.id));
+  // link-only annotations (the description's hidden answers) stay out of the list until shown
+  const linkOnly = items.filter((a) => a.linkOnly).length;
+  const listed = showLinkOnly ? items : items.filter((a) => !a.linkOnly || revealed.includes(a.id));
+  const allHidden = listed.length > 0 && listed.every((a) => hidden.includes(a.id));
 
   return (
     <div className="ann-panel">
       <div className="ann-head">
         <h2 className="sv-h2">
-          <b>{items.length ? `${items.length} annotation${items.length === 1 ? "" : "s"}` : "No annotations"}</b>
+          <b>{listed.length ? `${listed.length} annotation${listed.length === 1 ? "" : "s"}` : "No annotations"}</b>
         </h2>
         <span className="grow" />
-        {items.length > 0 && (
+        {linkOnly > 0 && (
+          <button
+            className={`tbtn ${showLinkOnly ? "on" : ""}`}
+            aria-pressed={showLinkOnly}
+            title="Annotations that the description's links show. Hidden until their link is clicked."
+            onClick={() => useAnnUi.setState({ showLinkOnly: !showLinkOnly })}
+          >
+            {linkOnly} link-only
+          </button>
+        )}
+        {listed.length > 0 && (
           <button
             className="tbtn"
             title={allHidden ? "Show all" : "Hide all"}
             aria-label={allHidden ? "Show all annotations" : "Hide all annotations"}
-            onClick={() => useAnnUi.setState({ hidden: allHidden ? [] : items.map((a) => a.id) })}
+            onClick={() => useAnnUi.setState({ hidden: allHidden ? [] : listed.map((a) => a.id) })}
           >
             <EyeIcon off={allHidden} />
           </button>
@@ -103,19 +119,19 @@ export function AnnotationPanel() {
         </div>
       )}
 
-      {items.length === 0 ? (
+      {listed.length === 0 && linkOnly === 0 ? (
         <p className="ann-empty">
           Press <span className="kbd">P</span> and click to place a pin, then type its title (for example <i>Q1</i>). <span className="kbd">R</span> measures,{" "}
           <span className="kbd">F</span> <span className="kbd">C</span> <span className="kbd">B</span> draw shapes. Everything saves automatically next to the slide.
         </p>
       ) : (
         <ul className="ann-list" ref={listRef} aria-label="Annotations">
-          {items.map((a, i) => (
+          {listed.map((a, i) => (
             <Row
               key={a.id}
               a={a}
               index={i}
-              total={items.length}
+              total={listed.length}
               selected={selection.includes(a.id)}
               hidden={hidden.includes(a.id)}
               dup={dupIds.has(a.id)}
@@ -190,7 +206,7 @@ function Row({
         className="ann-main"
         role={renaming ? undefined : "button"}
         tabIndex={renaming ? undefined : 0}
-        aria-label={renaming ? undefined : annotationRowName(a, m, { index, total, hidden, duplicate: dup })}
+        aria-label={renaming ? undefined : annotationRowName(a, [m, a.linkOnly && "link only"].filter(Boolean).join(" · ") || null, { index, total, hidden, duplicate: dup })}
         aria-current={selected && !renaming ? "true" : undefined}
         onKeyDown={(e) => {
           if (renaming || e.target !== e.currentTarget) return;
@@ -235,7 +251,7 @@ function Row({
           </span>
         )}
         {" "}
-        <span className="ann-sub">{[kindLabel(a), m].filter(Boolean).join(" · ")}</span>
+        <span className="ann-sub">{[kindLabel(a), m, a.linkOnly && "link only"].filter(Boolean).join(" · ")}</span>
       </div>
       <div className="ann-actions" onClick={(e) => e.stopPropagation()}>
         <button className="tbtn" title="Rename (double-click)" aria-label={`Rename ${name}`} onClick={() => setRenaming(true)}>
@@ -289,6 +305,22 @@ function Row({
           onKeyDown={(e) => e.stopPropagation()}
           onBlur={(e) => e.currentTarget.value !== a.details && updateAnnotation(a.id, { details: e.currentTarget.value })}
         />
+      )}
+      {selected && (
+        <label className="ann-linkonly" onClick={(e) => e.stopPropagation()} title="Hidden on the slide until a link in the Description is clicked">
+          <input
+            type="checkbox"
+            checked={!!a.linkOnly}
+            onChange={(e) => {
+              const on = e.target.checked;
+              // keep it on screen (and in the list) until Esc, instead of vanishing under the pointer
+              const ui = useAnnUi.getState();
+              if (on && !ui.revealed.includes(a.id)) useAnnUi.setState({ revealed: [...ui.revealed, a.id] });
+              updateAnnotation(a.id, { linkOnly: on || undefined });
+            }}
+          /> Show only from
+          description links
+        </label>
       )}
     </li>
   );
