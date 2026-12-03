@@ -39,7 +39,7 @@ const docOf = () => (useStore.getState().annotations.doc as NdpaDocument | null)
 /** read the open slide's .ndpa into the store (exported for tests; the hook calls it on every open) */
 export async function loadAnnotationFile(slidePath: string) {
   ctx = null;
-  useAnnUi.setState({ hidden: [], notice: null, loadError: null, jump: null });
+  useAnnUi.setState({ hidden: [], notice: null, loadError: null, jump: null, revealed: [], showLinkOnly: false });
   let paths: AnnotationPaths;
   try {
     paths = await backend.annotationPaths(slidePath);
@@ -69,7 +69,14 @@ export async function loadAnnotationFile(slidePath: string) {
   }
   const a = useStore.getState().annotations;
   // anything drawn while the file was loading is kept (appended)
-  useStore.getState().setAnnotations({ items: [...items, ...a.items], doc, filePath: write, undo: [], redo: [], save: a.items.length ? "dirty" : "idle", saveError: null });
+  // a description typed while the file was loading wins over the file's
+  const description = a.description || doc.description;
+  const dirty = a.items.length > 0 || description !== doc.description;
+  useStore.getState().setAnnotations({ items: [...items, ...a.items], doc, description, filePath: write, undo: [], redo: [], save: dirty ? "dirty" : "idle", saveError: null });
+  // a slide that comes with a description opens on it; the Description tab only exists when there is one
+  const ui = useStore.getState().ui;
+  if (description.trim()) useStore.getState().setUi({ panelOpen: true, panelTab: "description" });
+  else if (ui.panelTab === "description") useStore.getState().setUi({ panelTab: "annotations" });
 }
 
 /** write the current annotations now (no-op when nothing changed) */
@@ -84,7 +91,8 @@ export async function saveNow(): Promise<void> {
   // "error": the last write failed, so the edits are still unsaved: try again (e.g. when the slide is switched)
   if (!ctx || ctx.blocked || ctx.slidePath !== st.slide.path || !a.filePath || (a.save !== "dirty" && a.save !== "error")) return;
   const items = a.items;
-  const xml = serializeNdpa(docOf(), items);
+  const description = a.description;
+  const xml = serializeNdpa(docOf(), items, description);
   const c = ctx;
   st.setAnnotations({ save: "saving" });
   saving = (async () => {
@@ -106,7 +114,7 @@ export async function saveNow(): Promise<void> {
     await saving;
     const now = useStore.getState().annotations;
     if (useStore.getState().slide.path === c.slidePath && now.save === "saving")
-      useStore.getState().setAnnotations({ save: now.items === items ? "saved" : "dirty", saveError: null });
+      useStore.getState().setAnnotations({ save: now.items === items && now.description === description ? "saved" : "dirty", saveError: null });
   } catch (e) {
     if (useStore.getState().slide.path === c.slidePath) useStore.getState().setAnnotations({ save: "error", saveError: String(e) });
   } finally {
@@ -123,7 +131,7 @@ export async function exportNdpa(): Promise<void> {
   if (!picked) return;
   const path = backend.withExt(picked, "ndpa");
   try {
-    await backend.writeText(path, serializeNdpa(docOf(), st.annotations.items), false);
+    await backend.writeText(path, serializeNdpa(docOf(), st.annotations.items, st.annotations.description), false);
     st.setUi({ toast: { text: `Exported ${backend.basename(path)}`, kind: "info" } });
   } catch (e) {
     st.setUi({ toast: { text: `Export failed: ${e}`, kind: "error" } });
@@ -137,6 +145,7 @@ export function useAnnotationFile(): void {
   const infoPath = useStore((s) => s.slide.info?.path ?? null);
   const save = useStore((s) => s.annotations.save);
   const items = useStore((s) => s.annotations.items);
+  const description = useStore((s) => s.annotations.description);
   const delay = useSettings((s) => s.s.annotations.autosaveMs);
 
   useMenuEvent("export_ndpa", () => void exportNdpa());
@@ -169,5 +178,5 @@ export function useAnnotationFile(): void {
       if (timer) clearTimeout(timer);
       timer = null;
     };
-  }, [save, items, delay]);
+  }, [save, items, description, delay]);
 }

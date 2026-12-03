@@ -86,6 +86,21 @@ Format, as written by NDP.view2:
 - **Round-trip preservation:** parse into a DOM. Keep each annotation's original `ndpviewstate`
   node and mutate only the fields we edit. Unknown elements and attributes, and their order, must survive.
   The test is that parse → serialize with no edits gives semantically identical XML for every file in `test-data/`.
+- **Slide Viewer's own additions** (2026-12). Extra elements are ignored by MSG's `parseNdpa` and kept by our
+  writer, wherever they sit: under the root, in an `ndpviewstate`, in or on an `annotation`, or as a comment. This
+  was checked by a probe of every placement. The one exception is any name MSG's reader looks for below a viewstate:
+  an extra `<point>` inside an annotation moves the centroid MSG reports. Ours are:
+  - `<svdescription>` (first child of `<annotations>`): the slide description, Markdown. Its links,
+    `[words](#ann:<ndpviewstate id>)`, select and fly to an annotation. Shown in the right panel's Description tab.
+  - `<svlinkonly>1</svlinkonly>` (in an `ndpviewstate`, after its annotation): the annotation is hidden from the
+    slide, the overview map and the list until a description link to it is followed. It stays shown while it is
+    selected, and it is shown while the description is being edited.
+  - MSG reads link-only pins as ordinary pins. Students are told to delete them before handing in exam files.
+  - **NDP.view2 keeps them** (checked 2026-12-03). A probe file had extra data in every placement: an element and an
+    attribute on the root, a namespaced element, a comment, an element in an `ndpviewstate`, an attribute on and an
+    element in an `annotation`, an `ndpviewstate` with no annotation, and multi-line `details`. Opened in NDP.view2,
+    three shapes moved, a pin added, then saved: everything we added came back byte for byte, and the `id`s were not
+    renumbered (the new pin got max + 1). NDP.view2 edits the file in place, as we do.
 - **MSG compatibility:** a file this app writes must parse with MSG's `parseNdpa` into the same
   titles and coordinates. Exam mode is just free-text titles like `1`, `Q1`, `Question 3`; MSG's
   `matchTitle` handles those. A soft warning (not a block) appears when two pins on one slide share a title.

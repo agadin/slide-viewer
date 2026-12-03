@@ -340,6 +340,35 @@ async function axeScreens(ctx, page) {
     await audit(page, "annotation menu (Shift+F10)");
     await page.keyboard.press("Escape");
 
+    // Description panel: reading (with a link), editing, and the link picker
+    await page.evaluate(async () => {
+      const { setDescription } = await window.__svMod("/src/lib/annotations.ts");
+      const { useStore } = await window.__svMod("/src/lib/store.ts");
+      const a = useStore.getState().annotations.items[0];
+      setDescription(`# About this slide\n\nFind the [first pin](#ann:${a.ndpaId}) and a [deleted one](#ann:999).\n\n- one\n- two`);
+    });
+    await page.locator('[role="tab"]', { hasText: /description/i }).click();
+    await sleep(300);
+    await audit(page, "description panel");
+    await page.getByRole("button", { name: "Edit the description" }).click();
+    await sleep(200);
+    await audit(page, "description panel, editing");
+    await page.getByRole("button", { name: "Link…" }).click();
+    await sleep(200);
+    await audit(page, "description panel, link picker");
+    await page.getByRole("button", { name: "Cancel" }).click();
+    await page.getByRole("button", { name: "Done" }).click();
+    {
+      // following a link selects the annotation
+      await page.locator(".desc-body a", { hasText: "first pin" }).click();
+      const sel = await page.evaluate(async () => {
+        const { useStore } = await window.__svMod("/src/lib/store.ts");
+        const s = useStore.getState().annotations;
+        return s.selection[0] === s.items[0].id;
+      });
+      check(sel, "a description link selects its annotation");
+    }
+
     // Adjust panel
     await page.locator('[role="tab"]', { hasText: /adjust/i }).click();
     await sleep(300);

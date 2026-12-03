@@ -31,7 +31,7 @@ import { fireMenu, useMenuEvent } from "./menu";
 import { normDeg, snapRotate } from "../components/viewer/viewMath";
 import { getActiveViewer, panByScreen, zoomBy } from "../components/viewer/viewerHandle";
 import { announce, describeAnnotation } from "./announce";
-import { cycleAnnotation, KB_PAN_BIG, KB_PAN_STEP, requestJump, setKbCursor, useAnnUi } from "./annotations";
+import { concealedIds, cycleAnnotation, KB_PAN_BIG, KB_PAN_STEP, requestJump, setKbCursor, useAnnUi } from "./annotations";
 
 const typing = (t: EventTarget | null) => {
   const el = t as HTMLElement | null;
@@ -137,7 +137,7 @@ export const KEYBOARD_KEYS: { keys: string; action: string; where?: string }[] =
   { keys: "⌥ + arrow", action: "Move the selected annotations (⌥⇧ for bigger steps)" },
   { keys: "F2 or ↵", action: "Rename the selected annotation" },
   { keys: "⇧F10 or the Menu key", action: "Menu for the selection, or at the cursor (style, colour, delete, add pin, zoom…)" },
-  { keys: "Esc", action: "Cancel the drawing, clear the selection, back to Pan, then keyboard cursor off" },
+  { keys: "Esc", action: "Cancel the drawing, clear the selection (and hide a link-only annotation again), back to Pan, then keyboard cursor off" },
   { keys: "Tab", action: "Leave the slide (the slide never keeps the focus)" },
   { keys: "In menus", action: "↑ ↓ Home End move, letters jump, → or ↵ opens a submenu, ← or Esc closes it, ↵ or Space picks, Tab closes" },
 ];
@@ -288,11 +288,12 @@ export function runKeyAction(a: KeyAction): boolean {
     }
     case "cycle": {
       if (!st.slide.info) return false;
-      const id = cycleAnnotation(st.annotations.items, useAnnUi.getState().hidden, st.annotations.selection, a.dir);
+      const id = cycleAnnotation(st.annotations.items, concealedIds(st.annotations.items), st.annotations.selection, a.dir);
       if (!id) return false;
       st.select([id]);
       requestJump(id);
-      const list = st.annotations.items.filter((x) => !useAnnUi.getState().hidden.includes(x.id));
+      const off = new Set(concealedIds(st.annotations.items));
+      const list = st.annotations.items.filter((x) => !off.has(x.id));
       const ann = list.find((x) => x.id === id);
       if (ann) announce(`${describeAnnotation(ann, { index: list.indexOf(ann), total: list.length, calibrated: st.slide.info.calibrated })}. Selected.`);
       return true;

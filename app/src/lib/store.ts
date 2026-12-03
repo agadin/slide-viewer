@@ -62,6 +62,9 @@ export interface AnnotationsSlice {
   saveError: string | null;
   /** annotation whose title is being edited inline (double-click renames) */
   editingId: string | null;
+  /** the slide description (Markdown; links like [text](#ann:3) point at annotations). Saved in the
+   *  .ndpa with the annotations, but not part of their undo history (its editor has its own) */
+  description: string;
 }
 const initialAnnotations: AnnotationsSlice = {
   items: [],
@@ -74,6 +77,7 @@ const initialAnnotations: AnnotationsSlice = {
   save: "idle",
   saveError: null,
   editingId: null,
+  description: "",
 };
 const MAX_UNDO = 200;
 
@@ -123,7 +127,7 @@ export const isTilted = (v: Pick<ViewSlice, "tiltX" | "tiltY">) => Math.abs(v.ti
 const initialView: ViewSlice = { rotation: 0, z: 0, t: 0, playing: false, zoom: 1, umPerScreenPx: null, magnification: null, homeNonce: 0, tiltX: 0, tiltY: 0 };
 
 // ---------------------------------------------------------------- ui (shared)
-export type PanelTab = "annotations" | "adjust";
+export type PanelTab = "annotations" | "description" | "adjust";
 export interface MenuItemSpec {
   label: string;
   shortcut?: string;
