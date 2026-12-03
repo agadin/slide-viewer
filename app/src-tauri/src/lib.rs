@@ -8,6 +8,7 @@ pub mod scan;
 pub mod slide;
 pub mod source;
 pub mod tiles;
+pub mod web;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
