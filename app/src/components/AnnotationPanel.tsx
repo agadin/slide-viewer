@@ -10,6 +10,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useStore } from "../lib/store";
 import { basename, platform, revealFile } from "../lib/backend";
 import { importNdpaFile } from "../lib/autosave";
+import { RETENTION_DAYS } from "../lib/retention";
 import { fireMenu } from "../lib/menu";
 import {
   kindLabel,
@@ -141,7 +142,8 @@ export function AnnotationPanel() {
       {listed.length === 0 && linkOnly === 0 ? (
         <p className="ann-empty">
           Press <span className="kbd">P</span> and click to place a pin, then type its title (for example <i>Q1</i>). <span className="kbd">R</span> measures,{" "}
-          <span className="kbd">F</span> <span className="kbd">C</span> <span className="kbd">B</span> draw shapes. Everything saves automatically {platform.can.saveToDisk ? "next to the slide" : "in this browser"}.
+          <span className="kbd">F</span> <span className="kbd">C</span> <span className="kbd">B</span> draw shapes. Everything saves automatically {platform.can.saveToDisk ? "next to the slide" : "in this browser"}
+          {platform.can.annotationExpiry && <> and is removed after {RETENTION_DAYS} days without a visit</>}.
         </p>
       ) : (
         <ul className="ann-list" ref={listRef} aria-label="Annotations">

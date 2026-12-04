@@ -394,6 +394,32 @@ async function axeScreens(ctx, page) {
     await sleep(1500);
     await audit(page, "slide open, annotations panel");
 
+    if (WEB) {
+      // the web build: the library menu (Download All Annotations), the footer's Download all, the expiry dialog
+      check((await page.getByRole("button", { name: /Download all annotations/i }).count()) === 1, "web: the slide list offers Download all (Kidney has a pin)");
+      await page.locator(".br-root").click();
+      await page.waitForSelector('[role="menu"]');
+      check((await page.getByRole("menuitem", { name: /Download All Annotations/ }).count()) === 1, "web: the library menu has Download All Annotations");
+      await audit(page, "web: library menu");
+      await shot(page, "web-library-menu");
+      await page.keyboard.press("Escape");
+      await page.evaluate(async () => {
+        const { useExpiry } = await window.__svMod("/src/lib/retention.ts");
+        useExpiry.setState({ pending: { lastVisit: Date.now() - 8 * 864e5, count: 1 }, busy: false });
+      });
+      await page.waitForSelector(".sv-expiry");
+      await sleep(300);
+      check(await page.evaluate(() => document.querySelector(".sv-expiry")?.contains(document.activeElement) && document.activeElement.textContent === "Download all first"), "web: the expiry dialog takes the focus, on Download all first");
+      await audit(page, "web: expiry dialog");
+      await shot(page, "web-expiry");
+      await page.keyboard.press("Tab");
+      check(await page.evaluate(() => document.activeElement?.textContent === "Remove"), "web: Tab moves to Remove inside the expiry dialog");
+      await page.keyboard.press("Tab");
+      check(await page.evaluate(() => document.activeElement?.textContent === "Download all first"), "web: …and wraps round inside it");
+      await page.evaluate(async () => (await window.__svMod("/src/lib/retention.ts")).useExpiry.setState({ pending: null }));
+      await sleep(200);
+    }
+
     // right-click menu and a submenu
     const box = await page.locator(".openseadragon-canvas").boundingBox();
     await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2, { button: "right" });

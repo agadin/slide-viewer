@@ -34,6 +34,9 @@ export const platform: Platform = {
       return inRealApp();
     },
     importNdpa: false,
+    // annotations are files next to the slides, which the user has and keeps
+    downloadAllAnnotations: false,
+    annotationExpiry: false,
   },
   library: null,
 
@@ -77,6 +80,10 @@ export const platform: Platform = {
   writeBytes: (path: string, data: Uint8Array) => rawWrite("write_bytes", path, data),
   savePng: (path: string, data: Uint8Array) => rawWrite("save_png", path, data),
   pathExists: (path: string) => invoke<boolean>("path_exists", { path }),
+  storedAnnotations: async () => [],
+  removeStoredAnnotations: async () => 0,
+  lastVisit: async () => null,
+  recordVisit: async () => {},
 
   // ---- dialogs and the shell
   pickFolder: async (title: string) => {

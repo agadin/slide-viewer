@@ -8,13 +8,15 @@
  *    overviews (filters, stain estimation, snapshots, the navigator) are composited from tiles here;
  *  - files: annotations autosave to IndexedDB (webstore.ts), keyed by slide slug, through the same
  *    `annotationPaths` / `readText` / `writeText` the desktop uses; export downloads, import uploads;
+ *    `storedAnnotations` lists them all (Download All Annotations, one .zip), and they are removed after
+ *    RETENTION_DAYS without a visit (`lastVisit` / `recordVisit`, kept in the same store; lib/retention.ts);
  *  - no folders, file pickers, separate windows or updates (`can`); events stay inside the page.
  *
  * Must not import any desktop host package (vite.config.ts fails the web build if it does).
  */
 import type { AnnotationPaths, ScanResult, SlideInfo } from "../types";
 import { downloadBytes } from "../download";
-import type { ImgFormat, Platform, RegionRect } from "./types";
+import type { ImgFormat, Platform, RegionRect, StoredAnnotation } from "./types";
 import { indexedDbStore, type KeyValueStore, type StoredValue } from "./webstore";
 import {
   LIBRARY,
@@ -56,6 +58,19 @@ const asText = (v: StoredValue) => (typeof v === "string" ? v : dec.decode(v));
 const asBytes = (v: StoredValue) => (typeof v === "string" ? enc.encode(v) : new Uint8Array(v));
 const basename = (p: string) => p.slice(p.lastIndexOf("/") + 1);
 const parent = (p: string) => p.slice(0, Math.max(0, p.lastIndexOf("/")));
+
+/** where the time of the last visit is kept, beside the annotation files (lib/retention.ts) */
+export const LAST_VISIT_KEY = "meta:lastVisit";
+
+/**
+ * Which stored keys are annotation files (pure): `current` the slides' `.ndpa` files (what "Download All
+ * Annotations" zips), `all` those plus their `.bak` copies (what expiry removes). Other keys (the last
+ * visit) are neither.
+ */
+export function annotationKeys(keys: string[]): { current: string[]; all: string[] } {
+  const all = keys.filter((k) => k.startsWith("ndpa:") || (k.startsWith("file:") && /\.ndpa(\.bak)?$/i.test(k))).sort();
+  return { current: all.filter((k) => !k.endsWith(BAK)), all };
+}
 
 interface Library {
   catalog: Catalog;
@@ -125,11 +140,11 @@ export function createWebPlatform(o: WebPlatformOptions): Platform {
     }
     return `file:${path}`;
   };
-  const pathOfKey = (l: Library, key: string): string | null => {
+  const pathOfKey = (l: Library | null, key: string): string | null => {
     if (key.startsWith("file:")) return key.slice(5);
     if (!key.startsWith("ndpa:")) return null;
     const bak = key.endsWith(BAK);
-    const p = l.pathOf.get(key.slice(5, bak ? -BAK.length : undefined));
+    const p = l?.pathOf.get(key.slice(5, bak ? -BAK.length : undefined));
     return p ? `${p}${ANN}${bak ? BAK : ""}` : null;
   };
   const readStored = async (path: string) => {
@@ -169,6 +184,8 @@ export function createWebPlatform(o: WebPlatformOptions): Platform {
       helpWindow: false,
       updater: false,
       importNdpa: true,
+      downloadAllAnnotations: true,
+      annotationExpiry: true,
     },
     library: LIBRARY,
 
@@ -263,6 +280,30 @@ export function createWebPlatform(o: WebPlatformOptions): Platform {
       if (path === LIBRARY || l?.byPath.has(path)) return true;
       return !!l && (await store().get(await keyOf(path))) !== undefined;
     },
+
+    // ---- annotations kept in this browser (Download All Annotations, expiry)
+    async storedAnnotations() {
+      const l = await loadLibrary().catch(() => null); // offline: the files still download, named by slug
+      const out: StoredAnnotation[] = [];
+      for (const key of annotationKeys(await store().keys()).current) {
+        const v = await store().get(key);
+        if (v === undefined) continue;
+        const path = pathOfKey(l, key);
+        out.push({ name: path ? basename(path) : `${key.slice(5)}${ANN}`, path, text: asText(v) });
+      }
+      return out.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+    },
+    async removeStoredAnnotations() {
+      const { current, all } = annotationKeys(await store().keys());
+      for (const key of all) await store().delete(key);
+      return current.length;
+    },
+    async lastVisit() {
+      const v = await store().get(LAST_VISIT_KEY);
+      const t = v === undefined ? NaN : Number(asText(v));
+      return Number.isFinite(t) ? t : null;
+    },
+    recordVisit: (at) => store().set(LAST_VISIT_KEY, String(Math.round(at))),
 
     // ---- dialogs and the shell
     pickFolder: async () => null,

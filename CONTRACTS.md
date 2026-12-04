@@ -82,7 +82,10 @@ The wrappers go through the platform seam (`src/lib/platform/`, issue #4): `type
 `tests/platform.test.ts` checks), `web.ts` is the web build's implementation. `index.ts` exports the desktop one;
 `vite build --mode web` (`npm run build:web`, or `VITE_TARGET=web`) swaps in `web.ts` and fails on any
 `@tauri-apps` import. Features ask `platform.can.*` (openFolder, openFile, saveToDisk, revealFile, nativeMenu,
-preferencesWindow, helpWindow, updater, importNdpa) rather than which target they are in. `platform.library` is a
+preferencesWindow, helpWindow, updater, importNdpa, downloadAllAnnotations, annotationExpiry) rather than which target
+they are in. Annotations the host keeps itself (web: browser storage) come through `storedAnnotations`,
+`removeStoredAnnotations`, `lastVisit` and `recordVisit` (desktop: `[]`, `0`, `null`, no-op); `src/lib/retention.ts` zips
+them (`src/lib/zip.ts`) and removes them after `RETENTION_DAYS` (7) without a visit. `platform.library` is a
 fixed slide library the browser opens at start (web: the catalog, `/Slide Library`; desktop: null). The web build
 reads static tiles at `VITE_TILE_ROOT` (`webtiles.ts`; layout and per-method behaviour in `web/README.md`) and keeps
 annotation files in IndexedDB (`webstore.ts`).

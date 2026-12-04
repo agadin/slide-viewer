@@ -9,8 +9,10 @@
  *     the library shows the slide, it opens, tiles load (every tile request 200, full resolution reached),
  *     a pin placed with the pin tool autosaves and survives a reload, "Download .ndpa" gives a well-formed
  *     NDPA file with the pin that the app's `parseNdpa` reads (and Micro Speed Grader's, when that repo is
- *     on this machine; xmllint too when installed), "Import .ndpa…" loads an edited copy, a snapshot
- *     downloads as PNG, and nothing logs an error.
+ *     on this machine; xmllint too when installed), "Download all" gives a .zip holding that .ndpa (read back
+ *     here, and `unzip -t` when installed), "Import .ndpa…" loads an edited copy, a snapshot downloads as PNG;
+ *     then the last visit is made 8 days old, and after a reload the expiry dialog's Remove deletes the
+ *     annotations; and nothing logs an error.
  *
  * Everything goes in a temporary folder that is removed afterwards (WEB_E2E_KEEP=1 keeps it).
  * Exits 1 on any failed check. Stops only the server it started.
@@ -112,6 +114,35 @@ function serve(dist, tiles) {
     if (f) return send(res, f);
     res.writeHead(404).end("not found");
   });
+}
+
+// ---------------------------------------------------------------- ZIP (Download all)
+
+/** the entries of a ZIP (stored or deflated), from its central directory; checks every CRC */
+function readZip(buf) {
+  const eocd = buf.lastIndexOf(Buffer.from([0x50, 0x4b, 0x05, 0x06]));
+  if (eocd < 0) throw new Error("no end of central directory record");
+  const n = buf.readUInt16LE(eocd + 10);
+  let o = buf.readUInt32LE(eocd + 16);
+  const out = [];
+  for (let i = 0; i < n; i++) {
+    if (buf.readUInt32LE(o) !== 0x02014b50) throw new Error("bad central directory header");
+    const method = buf.readUInt16LE(o + 10), crc = buf.readUInt32LE(o + 16), size = buf.readUInt32LE(o + 20);
+    const nlen = buf.readUInt16LE(o + 28), xlen = buf.readUInt16LE(o + 30), clen = buf.readUInt16LE(o + 32), at = buf.readUInt32LE(o + 42);
+    const name = buf.subarray(o + 46, o + 46 + nlen).toString("utf8");
+    if (buf.readUInt32LE(at) !== 0x04034b50) throw new Error(`${name}: bad local header`);
+    const start = at + 30 + buf.readUInt16LE(at + 26) + buf.readUInt16LE(at + 28);
+    const raw = buf.subarray(start, start + size);
+    const data = method === 0 ? raw : zlib.inflateRawSync(raw);
+    if (crc32(data) !== crc) throw new Error(`${name}: CRC mismatch`);
+    out.push({ name, data });
+    o += 46 + nlen + xlen + clen;
+  }
+  return out;
+}
+
+function hasUnzip() {
+  return spawnSync("unzip", ["-v"], { stdio: "ignore" }).status === 0;
 }
 
 // ---------------------------------------------------------------- NDPA checks (outside the browser)
@@ -261,6 +292,24 @@ async function main() {
       check(p && Math.abs(p.xNm) <= (W / 2) * 1000 && Math.abs(p.yNm) <= (H / 2) * 1000, `${label}: the pin lies on the slide`, JSON.stringify(p));
     }
 
+    // Download all: one .zip with every slide's .ndpa
+    const [zdl] = await Promise.all([page.waitForEvent("download"), page.getByRole("button", { name: /Download all annotations/i }).click()]);
+    check(/^slide-viewer-annotations-\d{4}-\d\d-\d\d\.zip$/.test(zdl.suggestedFilename()), "Download all gives a dated .zip", zdl.suggestedFilename());
+    const zipFile = path.join(tmp, "all.zip");
+    await zdl.saveAs(zipFile);
+    let entries = [];
+    try {
+      entries = readZip(fs.readFileSync(zipFile));
+    } catch (e) {
+      check(false, "the .zip reads back", String(e));
+    }
+    check(entries.length === 1 && entries[0].name === `${NAME}.ndpa`, `the .zip holds ${NAME}.ndpa`, entries.map((e) => e.name).join(", "));
+    check(entries[0]?.data.toString("utf8") === xml, "…the same file Download .ndpa gave, with the pin");
+    if (hasUnzip()) {
+      const t = spawnSync("unzip", ["-t", zipFile], { encoding: "utf8" });
+      check(t.status === 0 && /No errors detected/.test(t.stdout), "unzip -t: no errors", `${t.stdout}${t.stderr}`);
+    } else console.log("     (unzip not installed: skipped)");
+
     // import an edited copy
     const edited = path.join(tmp, "edited.ndpa");
     fs.writeFileSync(edited, xml.replace("<title>E2E pin</title>", "<title>Imported pin</title>"));
@@ -288,6 +337,56 @@ async function main() {
       .waitForFunction(() => !/Not analysed yet/.test(document.querySelector("#adj-readout")?.textContent ?? "Not analysed yet") && !/…/.test(document.querySelector("#adj-readout")?.textContent ?? ""), null, { timeout: 15000 })
       .then(() => true, () => false);
     check(analysed, "Detect stain analyses the overview (pixels composited from tiles)", await page.locator("#adj-readout").textContent());
+
+    // seven days without a visit: the annotations are removed at the next start
+    await page.locator(".ann-status", { hasText: /^Saved$/ }).waitFor({ timeout: 10000 }).catch(() => {});
+    const idb = (op, key, value) =>
+      page.evaluate(
+        ([op, key, value]) =>
+          new Promise((ok, fail) => {
+            const r = indexedDB.open("slide-viewer");
+            r.onerror = () => fail(r.error);
+            r.onsuccess = () => {
+              const s = r.result.transaction("files", op === "keys" ? "readonly" : "readwrite").objectStore("files");
+              const q = op === "keys" ? s.getAllKeys() : op === "get" ? s.get(key) : s.put(value, key);
+              q.onsuccess = () => ok(q.result ?? null);
+              q.onerror = () => fail(q.error);
+            };
+          }),
+        [op, key, value],
+      );
+    const lastVisit = Number(await idb("get", "meta:lastVisit"));
+    check(Number.isFinite(lastVisit) && Math.abs(Date.now() - lastVisit) < 10 * 60 * 1000, "the last visit is recorded in the browser", String(lastVisit));
+    const eightDaysAgo = Date.now() - 8 * 24 * 3600 * 1000;
+    await idb("put", "meta:lastVisit", String(eightDaysAgo));
+    await page.reload();
+    const expiry = page.getByRole("dialog", { name: /expired/i });
+    const shown = await expiry.waitFor({ timeout: 15000 }).then(() => true, () => false);
+    check(shown, "after 8 days without a visit, the expiry dialog appears at start");
+    const said = (await expiry.textContent().catch(() => "")) ?? "";
+    check(said.includes(String(new Date(eightDaysAgo).getFullYear())) && /7 days/.test(said), "…naming the last visit and the 7 days", said.slice(0, 200));
+    check((await expiry.getByRole("button", { name: "Download all first" }).count()) === 1, "…offering Download all first");
+    await page.keyboard.press("Escape");
+    check(await expiry.isVisible(), "…which Esc doesn't dismiss (the annotations go either way)");
+    await expiry.getByRole("button", { name: "Remove" }).click();
+    const gone = await expiry.waitFor({ state: "detached", timeout: 10000 }).then(() => true, () => false);
+    check(gone, "Remove closes the dialog");
+    await page.waitForFunction((n) => document.title.includes(n), NAME, { timeout: 15000 });
+    await page.getByRole("tab", { name: /annotations/i }).click();
+    const empty = await page.locator(".ann-empty").waitFor({ timeout: 10000 }).then(() => true, () => false);
+    check(empty && (await page.locator(".ann-list li").count()) === 0, "the open slide has no annotations any more");
+    check(/removed after 7 days without a visit/.test((await page.locator(".ann-empty").textContent()) ?? ""), "the Annotations tab says they're removed after 7 days without a visit");
+    const keys = await idb("keys");
+    check(!keys.some((k) => String(k).startsWith("ndpa:")), "no .ndpa (or .bak) left in the browser", JSON.stringify(keys));
+    check(Date.now() - Number(await idb("get", "meta:lastVisit")) < 10 * 60 * 1000, "…and this visit is recorded");
+    await page.waitForFunction(() => !document.querySelector('[role="treeitem"] .br-badge'), null, { timeout: 10000 }).catch(() => {});
+    check((await page.locator('[role="treeitem"] .br-badge').count()) === 0, "the library shows no annotation badge");
+    check((await page.getByRole("button", { name: /Download all annotations/i }).count()) === 0, "…and no Download all button (nothing to download)");
+    await page.reload();
+    await page.waitForFunction((n) => document.title.includes(n), NAME, { timeout: 15000 });
+    await sleep(1500);
+    check((await page.getByRole("dialog", { name: /expired/i }).count()) === 0 && (await page.locator(".ann-list li").count()) === 0, "a reload asks nothing and stays empty");
+
     check(tileBad.length === 0, "every tile request answered 200", tileBad.slice(0, 5).join(", "));
     check(errors.length === 0, "no console errors", errors.slice(0, 5).join(" | "));
   } finally {

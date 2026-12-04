@@ -47,8 +47,18 @@ site to `app/dist-web/`; `vite preview --mode web` serves it with the same `/til
 | tiles from `slide://` | static files under `<root>/slides/<slug>/` |
 | regions, overviews (filters, stain estimation, snapshots, navigator) | composited from tiles in the browser (OffscreenCanvas), same level choice as the Rust `region_from_tiles` |
 | `<slide>.ndpa` next to the slide, autosaved with `.bak` | the same paths, stored in IndexedDB per slide slug; **Download .ndpa** and **Import .ndpa…** in the Annotations tab |
+| (the student's own files) | **Download all**: every stored `.ndpa` in one `.zip` (slide list footer, and the library menu), `platform.storedAnnotations` + `src/lib/zip.ts` (store-only ZIP, no dependency) |
+| (kept as long as the files are) | anonymous progress: removed after 7 days without a visit (`RETENTION_DAYS`, `src/lib/retention.ts`), see below |
 | snapshots: save dialog | download |
 | Preferences / Help windows, native menu, updater | the in-page modal and help panel; no menu; no updates |
+
+**Seven days without a visit.** The browser keeps annotations only while the web version is used. The time of
+the last visit is stored next to them (IndexedDB key `meta:lastVisit`) and updated at each start, each autosave,
+each return to the tab and every half hour. At start, if it is more than 7 days old and annotations are stored, a
+dialog names the date and offers **Download all first** (the `.zip`, then removal) or **Remove**; either way every
+stored `.ndpa` and `.bak` is deleted and the visit is recorded. Closing the page instead leaves them, and the next
+start asks again. The empty Annotations tab says so (“removed after 7 days without a visit”). Both features are
+capabilities (`can.downloadAllAnnotations`, `can.annotationExpiry`), off on the desktop.
 
 Annotations are written by the app's own NDPA writer, so a downloaded file is byte-for-byte what the desktop app
 would save, unknown XML included.
@@ -85,9 +95,13 @@ Cost: R2 storage at $0.015/GB-month (15 slides, 8 GB, about $0.12); uploads fit 
 
 - `npm run test:logic` includes `tests/web-platform.test.ts`: the web platform against a generated tile tree
   (catalog → slide list, SlideInfo keys equal to the desktop's Rust structs, tile URLs, pixel-exact regions,
-  `.ndpa` round trip in browser storage, import).
+  `.ndpa` round trip in browser storage, import), and `tests/retention.test.ts`: the ZIP writer (read back, CRC-32,
+  `unzip -t` when installed), the 7-day expiry with a fake clock (6 d 23 h, 7 d, 7 d + 1 s), download all and removal
+  against an in-memory store, both capabilities off on the desktop.
 - `npm run test:web-e2e`: converts a generated PNG with `webexport`, builds the web target, and in Chromium opens
-  it, places a pin, reloads, downloads the `.ndpa` and parses it with `parseNdpa` (and xmllint).
+  it, places a pin, reloads, downloads the `.ndpa` and parses it with `parseNdpa` (and xmllint), downloads all
+  annotations as a `.zip` and finds the pin in it, then makes the last visit 8 days old, reloads, answers the expiry
+  dialog with Remove and checks the annotations are gone.
 - `npm run test:a11y:web`: the accessibility audit against the web build.
 - `node web/worker/test.mjs`: the Worker's Access token check (valid, forged, expired, wrong audience/issuer,
   `alg: none`, unconfigured) and tile path allowlist.

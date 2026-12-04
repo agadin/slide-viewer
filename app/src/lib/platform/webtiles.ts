@@ -15,6 +15,7 @@
  */
 import type { LevelInfo, ScanEntry, SlideInfo, ZPlane } from "../types";
 import type { ImgFormat, RegionRect } from "./types";
+import { crc32 } from "../zip";
 
 // ---------------------------------------------------------------- the catalog and info.json
 
@@ -264,21 +265,6 @@ export function resizeRgba(src: Rgba, ow: number, oh: number): Rgba {
 }
 
 // ---- PNG (for the canvas-less path; browsers use the canvas encoder)
-
-const CRC = (() => {
-  const t = new Uint32Array(256);
-  for (let n = 0; n < 256; n++) {
-    let c = n;
-    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
-    t[n] = c >>> 0;
-  }
-  return t;
-})();
-const crc32 = (b: Uint8Array) => {
-  let c = 0xffffffff;
-  for (const v of b) c = CRC[(c ^ v) & 0xff] ^ (c >>> 8);
-  return (c ^ 0xffffffff) >>> 0;
-};
 
 async function zlib(data: Uint8Array): Promise<Uint8Array> {
   const s = new Blob([data as BlobPart]).stream().pipeThrough(new CompressionStream("deflate"));

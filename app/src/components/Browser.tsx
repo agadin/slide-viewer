@@ -34,6 +34,7 @@ import { IconPin, IconTri } from "./icons";
 import { Check, PrefGroup, PrefRow, Seg } from "./prefsUi";
 import "./browser.css";
 import { announce, treePositions } from "../lib/announce"; // a11y(semantics)
+import { RETENTION_DAYS, downloadAllAnnotations } from "../lib/retention";
 
 type TreePos = { level: number; setsize: number; posinset: number };
 const plural = (k: number, one: string) => `${k} ${one}${k === 1 ? "" : "s"}`;
@@ -489,7 +490,12 @@ export function Browser() {
                       "sep",
                       { label: "Rescan This Folder", shortcut: "⌘R", onSelect: () => fireMenu("rescan_folder") },
                     ]
-                  : [{ label: "Reload the Slide List", shortcut: "⌘R", onSelect: () => fireMenu("rescan_folder") }],
+                  : [
+                      { label: "Reload the Slide List", shortcut: "⌘R", onSelect: () => fireMenu("rescan_folder") },
+                      ...(platform.can.downloadAllAnnotations
+                        ? (["sep", { label: "Download All Annotations (.zip)", onSelect: () => void downloadAllAnnotations() }] as const)
+                        : []),
+                    ],
               },
             });
           }}
@@ -605,6 +611,16 @@ export function Browser() {
             <span className="warn" title={b.scan.errors.join("\n")}>
               {b.scan.errors.length} problem{b.scan.errors.length === 1 ? "" : "s"}
             </span>
+          )}
+          {platform.can.downloadAllAnnotations && totals.annotated > 0 && (
+            <button
+              className="tbtn br-download-all"
+              aria-label="Download all annotations (.zip)"
+              onClick={() => void downloadAllAnnotations()}
+              title={`Download the annotations of every slide as one .zip. They are kept in this browser, and removed after ${RETENTION_DAYS} days without a visit.`}
+            >
+              Download all
+            </button>
           )}
         </div>
       )}

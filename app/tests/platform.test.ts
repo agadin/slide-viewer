@@ -26,8 +26,8 @@ test("platform: the web platform implements everything the desktop one does", ()
   eq(Object.keys(web.can).sort(), Object.keys(desktop.can).sort(), "same capabilities");
   eq(
     Object.entries(web.can).filter(([, v]) => v).map(([k]) => k),
-    ["importNdpa"],
-    "on the web only .ndpa import is on (no folders, file pickers, disk, windows, menus or updates)",
+    ["importNdpa", "downloadAllAnnotations", "annotationExpiry"],
+    "on the web only the browser's own annotation storage is on (.ndpa import, download all, expiry; no folders, file pickers, disk, windows, menus or updates)",
   );
   eq([desktop.target, web.target], ["desktop", "web"], "targets");
 });

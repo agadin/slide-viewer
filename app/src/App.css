@@ -815,6 +815,9 @@ button.phead:hover:not(:disabled) {
   font: 650 calc(16px * var(--ts, 1))/1.2 var(--sans);
   margin-bottom: 14px;
 }
+.sv-expiry p + p {
+  margin-top: 10px;
+}
 .modal-actions {
   display: flex;
   align-items: center;

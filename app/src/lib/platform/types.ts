@@ -49,6 +49,22 @@ export interface Capabilities {
   readonly updater: boolean;
   /** annotations live in the host (the browser), not in files the user can reach: offer "Import .ndpa…" (upload) */
   readonly importNdpa: boolean;
+  /** "Download All Annotations": one .zip of every slide's .ndpa the host keeps (`storedAnnotations`) */
+  readonly downloadAllAnnotations: boolean;
+  /**
+   * The host keeps annotations only while the app is used: after RETENTION_DAYS (lib/retention.ts) without a
+   * visit they are removed (`lastVisit`, `recordVisit`, `removeStoredAnnotations`)
+   */
+  readonly annotationExpiry: boolean;
+}
+
+/** an annotation file the host keeps (web: in the browser) */
+export interface StoredAnnotation {
+  /** the file name to give it: the slide's name + ".ndpa" ("VMS104.ndpi.ndpa") */
+  name: string;
+  /** its path in the app (`/Slide Library/VMS104.ndpi.ndpa`); null when its slide is no longer in the library */
+  path: string | null;
+  text: string;
 }
 
 export interface Platform {
@@ -92,6 +108,15 @@ export interface Platform {
   /** data must be a PNG */
   savePng(path: string, data: Uint8Array): Promise<void>;
   pathExists(path: string): Promise<boolean>;
+
+  // ---- annotations the host keeps (web: browser storage; the desktop's are files the user has: [], 0, null)
+  /** every slide's current annotation file (not the .bak copies), sorted by name */
+  storedAnnotations(): Promise<StoredAnnotation[]>;
+  /** delete every annotation file the host keeps, .bak copies included; resolves to how many slides had one */
+  removeStoredAnnotations(): Promise<number>;
+  /** when the app was last used (ms since 1970), null when never recorded */
+  lastVisit(): Promise<number | null>;
+  recordVisit(at: number): Promise<void>;
 
   // ---- dialogs and the shell
   /** folder picker; null when cancelled or unavailable */

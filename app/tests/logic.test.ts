@@ -23,6 +23,7 @@ import "./a11y-audit.test";
 // ==== web-demo: platform seam ====
 import "./platform.test";
 import "./web-platform.test";
+import "./retention.test";
 // ==== end web-demo ====
 
 await run();
