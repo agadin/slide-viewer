@@ -22,8 +22,8 @@
   "vars": {
     // Zero Trust team domain, e.g. "myteam.cloudflareaccess.com", and the Access application's AUD tag.
     // Not secrets. While either is empty the Worker refuses every request.
-    "ACCESS_TEAM_DOMAIN": "",
-    "ACCESS_AUD": ""
+    "ACCESS_TEAM_DOMAIN": "alexandergadin.cloudflareaccess.com",
+    "ACCESS_AUD": "1216f5bbba1410fa42c14a84aa8863c3e76595021be10904477e01cc25da1bb1"
   },
   "observability": { "enabled": true }
 }
