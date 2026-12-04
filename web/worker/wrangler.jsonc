@@ -1,0 +1,29 @@
+// Web demo (issue #4): one Worker serves the web build and the tiles from the same origin, so the
+// Cloudflare Access cookie covers both. Deploy: build the web target first (`cd app && npm run build:web`),
+// then `npx wrangler@4 deploy` from this folder. See web/README.md.
+{
+  "$schema": "https://unpkg.com/wrangler@4/config-schema.json",
+  "name": "slide-viewer-demo",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  // the app (app/dist-web); every request goes through the Worker first so nothing skips the Access check
+  "assets": {
+    "directory": "../../app/dist-web",
+    "binding": "ASSETS",
+    "run_worker_first": true,
+    "not_found_handling": "single-page-application"
+  },
+  // tiles made by `cargo run --release --example webexport`, uploaded to the bucket root
+  "r2_buckets": [{ "binding": "TILES", "bucket_name": "slide-viewer-demo" }],
+  // only the Access-protected custom domain: no workers.dev or preview URLs
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [{ "pattern": "viewer.alexandergadin.com", "custom_domain": true }],
+  "vars": {
+    // Zero Trust team domain, e.g. "myteam.cloudflareaccess.com", and the Access application's AUD tag.
+    // Not secrets. While either is empty the Worker refuses every request.
+    "ACCESS_TEAM_DOMAIN": "",
+    "ACCESS_AUD": ""
+  },
+  "observability": { "enabled": true }
+}

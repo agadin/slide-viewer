@@ -55,10 +55,31 @@ would save, unknown XML included.
 
 ## Hosting (Cloudflare)
 
-Pages serves `app/dist-web/`; the tiles go to a private R2 bucket on a custom domain, both behind Cloudflare
-Access (the app does no auth). Serve the tiles from the same origin as the site (for example a route on the
-Pages domain), or the browser won't send the Access cookie with tile requests: OpenSeadragon loads tiles as
-anonymous cross-origin images.
+One Worker (`web/worker/`) serves both the web build and the tiles at `https://viewer.alexandergadin.com`, so the
+Cloudflare Access cookie covers the tile requests too (OpenSeadragon loads tiles as anonymous images, which
+wouldn't carry it to another origin).
+
+- **Access** sits in front of the domain (Zero Trust → Access → Applications, self-hosted, the whole hostname).
+  It is the dev login; if the school adopts this, it becomes Azure / Entra ID. The app itself does no auth.
+- **The Worker checks the Access token on every request** (`Cf-Access-Jwt-Assertion`: RS256 signature against
+  the team's keys, issuer, audience, expiry) and answers 403 otherwise, so a misconfigured or removed Access
+  policy fails closed. `ACCESS_TEAM_DOMAIN` and `ACCESS_AUD` in `wrangler.jsonc` come from the Access
+  application; while either is empty every request is refused. `run_worker_first` sends even the static
+  files through this check.
+- **Tiles** live in the private R2 bucket `slide-viewer-demo` (no `r2.dev` URL), keyed like `web-tiles/`
+  (`catalog.json`, `slides/...`), and are read only through the Worker's R2 binding at `/tiles/...`, with an
+  allowlist of tile paths. No `workers.dev` or preview URLs.
+- Tile responses are `private, max-age=604800, immutable`: the signed-in browser caches them, shared caches don't.
+
+Deploy:
+
+```sh
+cd app && npm run build:web                      # app/dist-web
+rclone copy ../web-tiles r2demo:slide-viewer-demo --transfers 64 --checkers 64 --fast-list   # tiles (S3 API key)
+cd ../web/worker && node test.mjs && npx wrangler@4 deploy
+```
+
+Cost: R2 storage at $0.015/GB-month (15 slides, 8 GB, about $0.12); uploads fit R2's free 1M writes a month.
 
 ## Tests
 
@@ -68,3 +89,5 @@ anonymous cross-origin images.
 - `npm run test:web-e2e`: converts a generated PNG with `webexport`, builds the web target, and in Chromium opens
   it, places a pin, reloads, downloads the `.ndpa` and parses it with `parseNdpa` (and xmllint).
 - `npm run test:a11y:web`: the accessibility audit against the web build.
+- `node web/worker/test.mjs`: the Worker's Access token check (valid, forged, expired, wrong audience/issuer,
+  `alg: none`, unconfigured) and tile path allowlist.

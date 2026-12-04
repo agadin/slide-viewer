@@ -38,6 +38,8 @@ jobs:
         run: npm run build
       - name: Web build (VITE_TARGET=web, issue #4)
         run: npm run build:web
+      - name: Web demo Worker (Access token check, tile path allowlist)
+        run: node ../web/worker/test.mjs
 
   a11y:
     name: Accessibility audit
