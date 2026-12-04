@@ -38,7 +38,12 @@ export function DescriptionPanel() {
     return () => useAnnUi.setState({ showLinkOnly: false });
   }, [editing]);
 
+  // another slide: back to reading. Only on a change, not on mount, or "Add description" would open the
+  // empty panel in read mode instead of straight into writing.
+  const shownPath = useRef(info?.path);
   useEffect(() => {
+    if (shownPath.current === info?.path) return;
+    shownPath.current = info?.path;
     setEditing(false);
     setPick(null);
   }, [info?.path]);

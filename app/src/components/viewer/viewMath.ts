@@ -9,8 +9,13 @@ import type { Pt } from "../../lib/coords";
 /** objective-style zoom presets shown over the slide */
 export const ZOOM_PRESETS = [1.25, 2.5, 5, 10, 20, 40] as const;
 
-/** OSD's maxZoomPixelRatio: how far past 1:1 (screen px per image px) the user may zoom */
-export const MAX_ZOOM_PIXEL_RATIO = 4;
+/**
+ * OSD's maxZoomPixelRatio: how far past 1:1 (screen px per image px) the user may zoom. 2 = each scanned
+ * pixel at most 2 × 2 screen (CSS) px, about 80× on a 40× scan. Past that nothing new is visible, and the
+ * scanner's own stitching joins between camera fields (a pixel or so of misalignment, also in the raw file)
+ * get magnified into obvious lines; at 4 they were.
+ */
+export const MAX_ZOOM_PIXEL_RATIO = 2;
 
 /** degrees normalised to [0, 360) */
 export const normDeg = (d: number) => {
