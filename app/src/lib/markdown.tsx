@@ -160,6 +160,8 @@ export interface RenderOpts {
   image: (src: string) => string | undefined;
   /** a link was clicked: another article, an anchor, or an external URL */
   onLink: (href: string) => void;
+  /** extra attributes for a link (e.g. a slide description marks links to deleted annotations) */
+  linkProps?: (href: string) => { className?: string; title?: string; "aria-label"?: string } | undefined;
 }
 
 /** inline: **bold**, *italic*, `code`, <kbd>k</kbd>, [text](href) */
@@ -182,6 +184,7 @@ function inline(s: string, o: RenderOpts, key = "i"): ReactNode[] {
         <a
           key={k}
           href={href}
+          {...o.linkProps?.(href)}
           onClick={(e) => {
             e.preventDefault();
             o.onLink(href);

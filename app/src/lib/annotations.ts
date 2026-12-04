@@ -35,8 +35,46 @@ export interface AnnUiState {
   jump: { id: string; nonce: number } | null;
   /** a11y(keyboard): the keyboard cursor (a reticle fixed at the view centre; X toggles it) */
   kbCursor?: boolean;
+  /** link-only annotations shown right now because their description link was followed */
+  revealed: string[];
+  /** show every link-only annotation (while the description is edited, or from the list's toggle) */
+  showLinkOnly: boolean;
 }
-export const useAnnUi = create<AnnUiState>(() => ({ hidden: [], notice: null, loadError: null, jump: null, kbCursor: false }));
+export const useAnnUi = create<AnnUiState>(() => ({ hidden: [], notice: null, loadError: null, jump: null, kbCursor: false, revealed: [], showLinkOnly: false }));
+
+/**
+ * What the view leaves out: the ones hidden in the list, plus link-only annotations that no link has
+ * revealed (unless they are all being shown for editing). Painting, hit testing, N / ⇧N and snapshots use it.
+ */
+export function concealedIds(list: readonly Pick<Annotation, "id" | "linkOnly">[], ui: Pick<AnnUiState, "hidden" | "revealed" | "showLinkOnly"> = useAnnUi.getState()): string[] {
+  if (ui.showLinkOnly) return ui.hidden;
+  const extra = list.filter((a) => a.linkOnly && !ui.revealed.includes(a.id)).map((a) => a.id);
+  return extra.length ? [...ui.hidden, ...extra] : ui.hidden;
+}
+
+/** follow a description link: show the annotation (alone, if it's link-only) and fly to it */
+export function followLink(id: string) {
+  const a = items().find((x) => x.id === id);
+  if (!a) return;
+  // revealed before it's selected: the selection watcher below keeps what is selected
+  useAnnUi.setState({ revealed: a.linkOnly ? [id] : [] });
+  useStore.getState().select([id]);
+  requestJump(id);
+}
+// a link-only annotation stays shown while it's selected: Esc, a click elsewhere or another link hides it again
+useStore.subscribe((s, prev) => {
+  const sel = s.annotations.selection;
+  if (sel === prev.annotations.selection) return;
+  const r = useAnnUi.getState().revealed;
+  if (r.length && r.some((id) => !sel.includes(id))) useAnnUi.setState({ revealed: r.filter((id) => sel.includes(id)) });
+});
+
+/** replace the slide description (marks the file for saving; not an undo step) */
+export function setDescription(md: string) {
+  const st = useStore.getState();
+  if (st.annotations.description === md) return;
+  st.setAnnotations({ description: md, save: "dirty" });
+}
 
 export const toggleHidden = (id: string) =>
   useAnnUi.setState((s) => ({ hidden: s.hidden.includes(id) ? s.hidden.filter((x) => x !== id) : [...s.hidden, id] }));
@@ -513,7 +551,7 @@ function labelAt(coords: ViewerCoords, a: Annotation, s: Pt[], ps = PIN_SIZE): P
 
 export function paintAnnotations(ctx: CanvasRenderingContext2D, coords: ViewerCoords, list: readonly Annotation[], opts: PaintOptions = {}): void {
   const scale = opts.scale ?? 1;
-  const hidden = opts.hidden ?? new Set(useAnnUi.getState().hidden);
+  const hidden = opts.hidden ?? new Set(concealedIds(list));
   const sel = opts.selection ?? new Set<string>();
   const showTitles = opts.showTitles ?? true;
   const calibrated = opts.calibrated ?? useStore.getState().slide.info?.calibrated ?? true;

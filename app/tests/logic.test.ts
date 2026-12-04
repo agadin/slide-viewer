@@ -14,6 +14,7 @@ import "./ndpa-oracle.test";
 import "./datasafety.test";
 import "./pinstyle.test";
 import "./adjust-undo.test";
+import "./descriptions.test";
 import "./a11y-semantics.test";
 import "./a11y-keyboard.test";
 

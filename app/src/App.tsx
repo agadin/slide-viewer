@@ -1,5 +1,6 @@
 /**
- * App shell: top bar | slide browser (left) | viewer (centre) | panel with Annotations / Adjust tabs (right).
+ * App shell: top bar | slide browser (left) | viewer (centre) | panel with Description (when the slide has one) /
+ * Annotations / Adjust tabs (right).
  * SHARED FILE: builders mount their features through their own components (see CONTRACTS.md);
  * append here only if unavoidable, in a clearly delimited block.
  */
@@ -13,6 +14,7 @@ import { Toolbar } from "./components/Toolbar";
 import { Browser } from "./components/Browser";
 import { AnnotationPanel } from "./components/AnnotationPanel";
 import { AdjustPanel } from "./components/AdjustPanel";
+import { DescriptionPanel } from "./components/DescriptionPanel";
 import { IconSliders } from "./components/icons";
 import { basename, isMac, openPreferencesWindow, platform, showHelp } from "./lib/backend";
 import { useStore, type PanelTab } from "./lib/store";
@@ -23,12 +25,16 @@ import { useAnnotationFile } from "./lib/autosave";
 import { useAnnouncements } from "./lib/announce"; // a11y(semantics)
 
 const TABS: { id: PanelTab; label: string }[] = [
+  { id: "description", label: "Description" },
   { id: "annotations", label: "Annotations" },
   { id: "adjust", label: "Adjust" },
 ];
 
 export default function App() {
   const ui = useStore((s) => s.ui);
+  // the Description tab is there only when the slide has one (or one is being written: Annotations ▸ Add description)
+  const hasDescription = useStore((s) => !!s.annotations.description.trim());
+  const visibleTabs = TABS.filter((t) => t.id !== "description" || hasDescription || ui.panelTab === "description");
   const setUi = useStore((s) => s.setUi);
   const slidePath = useStore((s) => s.slide.path);
   const info = useStore((s) => s.slide.info);
@@ -118,9 +124,9 @@ export default function App() {
       </main>
 
       <aside className="sv-panel" id="sv-panel" aria-label="Image panel">
-        <PanelTabs tab={ui.panelTab} onTab={(t) => setUi({ panelTab: t })} />
+        <PanelTabs tabs={visibleTabs} tab={ui.panelTab} onTab={(t) => setUi({ panelTab: t })} />
         <div className="sv-panel-body" role="tabpanel" id={`sv-tabpanel-${ui.panelTab}`} aria-labelledby={`sv-tab-${ui.panelTab}`}>
-          {ui.panelTab === "annotations" ? <AnnotationPanel /> : <AdjustPanel />}
+          {ui.panelTab === "annotations" ? <AnnotationPanel /> : ui.panelTab === "description" ? <DescriptionPanel /> : <AdjustPanel />}
         </div>
       </aside>
 
@@ -134,20 +140,20 @@ export default function App() {
 }
 
 /** a11y(semantics): the right panel's tabs, an ARIA tablist (← → Home End move between tabs; roving tabindex) */
-function PanelTabs({ tab, onTab }: { tab: PanelTab; onTab: (t: PanelTab) => void }) {
+function PanelTabs({ tabs, tab, onTab }: { tabs: typeof TABS; tab: PanelTab; onTab: (t: PanelTab) => void }) {
   const onKey = (e: ReactKeyboardEvent<HTMLDivElement>) => {
-    const i = TABS.findIndex((t) => t.id === tab);
-    const j = e.key === "ArrowRight" ? i + 1 : e.key === "ArrowLeft" ? i - 1 : e.key === "Home" ? 0 : e.key === "End" ? TABS.length - 1 : null;
+    const i = tabs.findIndex((t) => t.id === tab);
+    const j = e.key === "ArrowRight" ? i + 1 : e.key === "ArrowLeft" ? i - 1 : e.key === "Home" ? 0 : e.key === "End" ? tabs.length - 1 : null;
     if (j === null) return;
     e.preventDefault();
     e.stopPropagation(); // keys.ts would step slides on ← →
-    const next = TABS[(j + TABS.length) % TABS.length].id;
+    const next = tabs[(j + tabs.length) % tabs.length].id;
     onTab(next);
     requestAnimationFrame(() => document.getElementById(`sv-tab-${next}`)?.focus());
   };
   return (
     <div className="seg sv-tabs" role="tablist" aria-label="Image panel" onKeyDown={onKey}>
-      {TABS.map((t) => (
+      {tabs.map((t) => (
         <button
           key={t.id}
           id={`sv-tab-${t.id}`}

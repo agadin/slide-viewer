@@ -12,6 +12,16 @@ const DELAYS: [string, string][] = [
   ["3000", "3 s"],
 ];
 
+/** link colours offered for slide descriptions (all readable on the dark panel) */
+const LINK_COLORS: [string, string][] = [
+  ["#6cb8ff", "blue"],
+  ["#5fd38d", "green"],
+  ["#ffd24d", "yellow"],
+  ["#ff9f43", "orange"],
+  ["#ff7ab6", "pink"],
+  ["#ffffff", "white"],
+];
+
 export function AnnotationPrefs() {
   const a = useSettings((s) => s.s.annotations);
   const set = (p: Partial<typeof a>) => useSettings.getState().setSection("annotations", p);
@@ -36,6 +46,24 @@ export function AnnotationPrefs() {
           <Check checked={a.showTitles} onChange={(v) => set({ showTitles: v })}>
             Show titles on the slide
           </Check>
+        </PrefRow>
+      </PrefGroup>
+      <PrefGroup title="Slide descriptions">
+        <PrefRow label="Link colour" help="Links to pins and shapes in the Description tab are bold words in this colour.">
+          <div className="ann-colors">
+            {LINK_COLORS.map(([hex, name]) => (
+              <button
+                key={hex}
+                className={`ann-swatch ${a.linkColor === hex ? "on" : ""}`}
+                style={{ background: hex }}
+                title={name}
+                aria-label={`Link colour ${name}`}
+                aria-pressed={a.linkColor === hex}
+                onClick={() => set({ linkColor: hex })}
+              />
+            ))}
+            <input type="color" value={a.linkColor} title="Any colour" aria-label="Any link colour" onChange={(e) => set({ linkColor: e.target.value })} />
+          </div>
         </PrefRow>
       </PrefGroup>
       <PrefGroup title="Saving">

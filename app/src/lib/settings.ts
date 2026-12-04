@@ -58,11 +58,14 @@ export interface AnnotationSettings {
   showTitles: boolean;
   /** autosave delay after the last edit, ms */
   autosaveMs: number;
+  /** colour of the links to annotations in a slide description ("#rrggbb"); they're bold too */
+  linkColor: string;
 }
 const annotationDefaults: AnnotationSettings = {
   defaultColor: "#00ff00",
   showTitles: true,
   autosaveMs: 1000,
+  linkColor: "#6cb8ff",
 };
 // ================================================================ end annotations
 

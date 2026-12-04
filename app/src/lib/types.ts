@@ -140,6 +140,8 @@ export interface Annotation {
   points: PtNm[];
   radiusNm?: number;
   closed?: boolean;
+  /** shown only while a description link to it is followed (saved as <svlinkonly>; see SV_LINKONLY) */
+  linkOnly?: boolean;
   /** pins only: NDP.view icon shape ("pingreen" vs "flagred"); undefined = "pin" */
   pinStyle?: PinStyle;
   /** NDP.view's raw `type` / `displayname` attributes (kept for round-tripping) */

@@ -65,6 +65,7 @@ import {
   KB_NUDGE_BIG_PX,
   KB_NUDGE_PX,
   KIND_LABEL,
+  concealedIds,
   nudgeSelection,
   setKbCursor,
   shapeFromPoints,
@@ -103,6 +104,8 @@ export function AnnotationLayer() {
   const tool = useStore((s) => s.annotations.tool);
   const editingId = useStore((s) => s.annotations.editingId);
   const hidden = useAnnUi((s) => s.hidden);
+  const revealed = useAnnUi((s) => s.revealed);
+  const showLinkOnly = useAnnUi((s) => s.showLinkOnly);
   const jump = useAnnUi((s) => s.jump);
   const showTitles = useSettings((s) => s.s.annotations.showTitles);
 
@@ -163,7 +166,7 @@ export function AnnotationLayer() {
       selection: sel,
       showTitles: useSettings.getState().s.annotations.showTitles,
       scale: dpr,
-      hidden: new Set(useAnnUi.getState().hidden),
+      hidden: new Set(concealedIds(list)),
       calibrated,
       editingId: st.annotations.editingId,
     });
@@ -227,7 +230,7 @@ export function AnnotationLayer() {
 
   useViewerFrame(draw);
   const a11yLook = useSettings((s) => s.s.a11y); // a11y(visual): repaint when Preferences ▸ Accessibility changes
-  useEffect(draw, [draw, items, selection, hidden, showTitles, editingId, tool, a11yLook]);
+  useEffect(draw, [draw, items, selection, hidden, revealed, showLinkOnly, showTitles, editingId, tool, a11yLook]);
 
   // ---------------------------------------------------------------- helpers
   const cancelGesture = useCallback(() => {
@@ -307,7 +310,7 @@ export function AnnotationLayer() {
       if (!coords) return;
       const st = () => useStore.getState();
       const s = st();
-      const h = gesture.current ? null : hitTest(coords, s.annotations.items, p, { selection: s.annotations.selection, hidden: useAnnUi.getState().hidden });
+      const h = gesture.current ? null : hitTest(coords, s.annotations.items, p, { selection: s.annotations.selection, hidden: concealedIds(s.annotations.items) });
       if (!h) {
         const at = coords.screenToNm(p);
         s.setUi({
@@ -341,7 +344,7 @@ export function AnnotationLayer() {
     const pos = (e: OsdEvent): Pt => ({ x: e.position.x, y: e.position.y });
     const isPrimary = (e: OsdEvent) => !(e.originalEvent instanceof MouseEvent) || e.originalEvent.button === 0;
     const hit = (p: Pt): Hit | null =>
-      hitTest(coords, st().annotations.items, p, { selection: st().annotations.selection, hidden: useAnnUi.getState().hidden });
+      hitTest(coords, st().annotations.items, p, { selection: st().annotations.selection, hidden: concealedIds(st().annotations.items) });
     const byId = (id: string) => st().annotations.items.find((a) => a.id === id);
 
     // while the slide is tipped in 3D (Adjust ▸ Perspective) pointer positions don't map onto the
@@ -647,7 +650,7 @@ export function AnnotationLayer() {
         openMenuAt(c, toClient(c));
         return true;
       }
-      const h = hitTest(coords, s.annotations.items, c, { selection: s.annotations.selection, hidden: useAnnUi.getState().hidden });
+      const h = hitTest(coords, s.annotations.items, c, { selection: s.annotations.selection, hidden: concealedIds(s.annotations.items) });
       if (h) {
         s.select(shift ? (s.annotations.selection.includes(h.id) ? s.annotations.selection.filter((x) => x !== h.id) : [...s.annotations.selection, h.id]) : [h.id]);
         const a = s.annotations.items.find((x) => x.id === h.id);
