@@ -6,7 +6,7 @@
  * Owner: browser (CONTRACTS.md). Logic: lib/browser.ts; thumbnails: lib/thumbs.ts.
  */
 import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type RefObject } from "react";
-import { basename, hasTauri, isMac, revealFile, supportedExtensions } from "../lib/backend";
+import { basename, isMac, platform, revealFile, supportedExtensions } from "../lib/backend";
 import {
   allDirs,
   buildRows,
@@ -34,6 +34,7 @@ import { IconPin, IconTri } from "./icons";
 import { Check, PrefGroup, PrefRow, Seg } from "./prefsUi";
 import "./browser.css";
 import { announce, treePositions } from "../lib/announce"; // a11y(semantics)
+import { RETENTION_DAYS, downloadAllAnnotations } from "../lib/retention";
 
 type TreePos = { level: number; setsize: number; posinset: number };
 const plural = (k: number, one: string) => `${k} ${one}${k === 1 ? "" : "s"}`;
@@ -235,12 +236,13 @@ export function Browser() {
     void rescan();
   });
 
-  // reopen the last folder (and slide) at launch
+  // reopen the last folder (and slide) at launch; a host with a fixed library (the web build) opens that
   useEffect(() => {
     const s = useSettings.getState().s.browser;
-    if (restoredOnce || !hasTauri || useStore.getState().browser.root || !s.reopenLastFolder || !s.lastFolder) return;
+    const start = platform.library ?? (platform.can.openFolder && s.reopenLastFolder ? s.lastFolder : null);
+    if (restoredOnce || useStore.getState().browser.root || !start) return;
     restoredOnce = true;
-    void openFolder(s.lastFolder, { restoring: true }).then(() => {
+    void openFolder(start, { restoring: true }).then(() => {
       const st = useStore.getState();
       const last = useSettings.getState().s.browser.lastSlide;
       if (!useSettings.getState().s.browser.reopenLastSlide || !last || st.slide.path) return;
@@ -481,16 +483,23 @@ export function Browser() {
               menu: {
                 x: r.left,
                 y: r.bottom + 4,
-                items: [
-                  { label: "Choose Folder…", shortcut: "⌘O", onSelect: () => void openFolder() },
-                  { label: "Open a Single Slide…", shortcut: "⇧⌘O", disabled: !hasTauri, onSelect: () => void openSingleFile() },
-                  "sep",
-                  { label: "Rescan This Folder", shortcut: "⌘R", onSelect: () => fireMenu("rescan_folder") },
-                ],
+                items: platform.can.openFolder
+                  ? [
+                      { label: "Choose Folder…", shortcut: "⌘O", onSelect: () => void openFolder() },
+                      { label: "Open a Single Slide…", shortcut: "⇧⌘O", disabled: !platform.can.openFile, onSelect: () => void openSingleFile() },
+                      "sep",
+                      { label: "Rescan This Folder", shortcut: "⌘R", onSelect: () => fireMenu("rescan_folder") },
+                    ]
+                  : [
+                      { label: "Reload the Slide List", shortcut: "⌘R", onSelect: () => fireMenu("rescan_folder") },
+                      ...(platform.can.downloadAllAnnotations
+                        ? (["sep", { label: "Download All Annotations (.zip)", onSelect: () => void downloadAllAnnotations() }] as const)
+                        : []),
+                    ],
               },
             });
           }}
-          title={`${b.root}\nClick to choose another folder or open a single slide`}
+          title={platform.can.openFolder ? `${b.root}\nClick to choose another folder or open a single slide` : "The slide library"}
         >
           <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden>
             <path d="M1.5 4.5v8h13v-7h-7l-1.5-1.5h-4.5z" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round" />
@@ -535,10 +544,16 @@ export function Browser() {
       {b.error && (
         <div className="br-status warn" role="alert">
           <span>{b.error}</span>
-          <button className="btn ghost" onClick={() => void openFolder()}>
-            Choose Folder…
-          </button>
-          {hasTauri && (
+          {platform.can.openFolder ? (
+            <button className="btn ghost" onClick={() => void openFolder()}>
+              Choose Folder…
+            </button>
+          ) : (
+            <button className="btn ghost" onClick={() => void rescan()}>
+              Try Again
+            </button>
+          )}
+          {platform.can.openFile && (
             <button className="btn ghost" onClick={() => void openSingleFile()}>
               Open a Slide…
             </button>
@@ -597,6 +612,16 @@ export function Browser() {
               {b.scan.errors.length} problem{b.scan.errors.length === 1 ? "" : "s"}
             </span>
           )}
+          {platform.can.downloadAllAnnotations && totals.annotated > 0 && (
+            <button
+              className="tbtn br-download-all"
+              aria-label="Download all annotations (.zip)"
+              onClick={() => void downloadAllAnnotations()}
+              title={`Download the annotations of every slide as one .zip. They are kept in this browser, and removed after ${RETENTION_DAYS} days without a visit.`}
+            >
+              Download all
+            </button>
+          )}
         </div>
       )}
     </div>
@@ -606,14 +631,12 @@ export function Browser() {
 /** Open a single slide file (not from the browsed folder). */
 async function openSingleFile() {
   try {
-    const { open } = await import("@tauri-apps/plugin-dialog");
     const exts = await supportedExtensions().catch(() => [] as string[]);
-    const p = await open({
-      multiple: false,
+    const p = await platform.pickFile({
       title: "Open a slide",
       filters: exts.length ? [{ name: "Slides and images", extensions: exts.map((e) => e.replace(/^\./, "")) }] : undefined,
     });
-    if (typeof p === "string") {
+    if (p) {
       void useStore.getState().openSlide(p);
       if (useSettings.getState().s.browser.hideOnOpenFile) useStore.getState().setUi({ sidebarOpen: false });
     }
@@ -624,6 +647,19 @@ async function openSingleFile() {
 
 function BrowserEmpty() {
   const error = useStore((s) => s.browser.error);
+  if (!platform.can.openFolder)
+    return (
+      <div className="br-empty">
+        <h3>Slide library</h3>
+        <p className="muted small">{error ? "The slide list didn't load." : "Loading the slide list…"}</p>
+        {platform.library && error && (
+          <button className="btn light" onClick={() => void openFolder(platform.library!)}>
+            Try Again
+          </button>
+        )}
+        {error && <p className="warn small">{error}</p>}
+      </div>
+    );
   return (
     <div className="br-empty">
       <svg width="34" height="34" viewBox="0 0 16 16" aria-hidden className="br-empty-ic">
@@ -636,7 +672,7 @@ function BrowserEmpty() {
       <button className="btn light" onClick={() => void openFolder()}>
         Choose Folder…
       </button>
-      {hasTauri && (
+      {platform.can.openFile && (
         <button className="btn ghost" onClick={() => void openSingleFile()}>
           Open a Single Slide…
         </button>

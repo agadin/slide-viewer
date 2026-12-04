@@ -16,13 +16,15 @@ import { AnnotationPanel } from "./components/AnnotationPanel";
 import { AdjustPanel } from "./components/AdjustPanel";
 import { DescriptionPanel } from "./components/DescriptionPanel";
 import { IconSliders } from "./components/icons";
-import { basename, isMac, openPreferencesWindow, showHelp } from "./lib/backend";
+import { basename, isMac, openPreferencesWindow, platform, showHelp } from "./lib/backend";
 import { useStore, type PanelTab } from "./lib/store";
 import { useSettings } from "./lib/settings";
 import { useMenuEvent } from "./lib/menu";
 import { useGlobalKeys } from "./lib/keys";
 import { useAnnotationFile } from "./lib/autosave";
 import { useAnnouncements } from "./lib/announce"; // a11y(semantics)
+import { useAnnotationRetention } from "./lib/retention";
+import { ExpiryDialog } from "./components/ExpiryDialog";
 
 const TABS: { id: PanelTab; label: string }[] = [
   { id: "description", label: "Description" },
@@ -41,6 +43,7 @@ export default function App() {
 
   useGlobalKeys();
   useAnnotationFile();
+  useAnnotationRetention(); // web: annotations in the browser expire after RETENTION_DAYS without a visit
   useAnnouncements(); // a11y(semantics): live regions, status announcements, document title
   useMenuEvent("toggle_browser", () => setUi({ sidebarOpen: !useStore.getState().ui.sidebarOpen }));
   useMenuEvent("toggle_panel", () => setUi({ panelOpen: !useStore.getState().ui.panelOpen }));
@@ -64,8 +67,8 @@ export default function App() {
   // Preferences ▸ Viewing ▸ open full screen (read once at launch)
   useEffect(() => {
     if (!useSettings.getState().s.viewer.openFullScreen) return;
-    void import("@tauri-apps/api/window")
-      .then(({ getCurrentWindow }) => getCurrentWindow().setFullscreen(true))
+    void platform
+      .setFullscreen(true)
       .catch(() => {
         /* not in the app */
       });
@@ -135,6 +138,7 @@ export default function App() {
       {ui.menu && <ContextMenu menu={ui.menu} />}
       {ui.toast && <div className={`sv-toast ${ui.toast.kind}`} role="status">{ui.toast.text}</div>}
       {ui.settingsOpen && prefsFallback && <SettingsDialog onClose={() => setUi({ settingsOpen: false })} />}
+      {platform.can.annotationExpiry && <ExpiryDialog />}
     </div>
   );
 }

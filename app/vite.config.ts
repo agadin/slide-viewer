@@ -2,12 +2,69 @@ import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 // @ts-expect-error type error without @types/node package
 import process from "node:process";
+// @ts-expect-error type error without @types/node package
+import fs from "node:fs";
+// @ts-expect-error type error without @types/node package
+import path from "node:path";
 const host = process.env.TAURI_DEV_HOST;
 
+const platformDir = new URL("./src/lib/platform/", import.meta.url).pathname;
+
+const TYPES: Record<string, string> = { ".json": "application/json", ".jpg": "image/jpeg", ".png": "image/png" };
+/**
+ * Web target, dev and preview only: serve a tile tree from disk at the tile root (default: the repo's
+ * gitignored web-tiles/ at /tiles; WEB_TILES_DIR picks another folder). Production serves tiles from R2.
+ */
+function serveTiles(root: string, dir: string) {
+  const base = path.resolve(dir);
+  type Res = { statusCode: number; setHeader(k: string, v: string): void; end(b?: unknown): void };
+  return (req: { url?: string }, res: Res, next: () => void) => {
+    const url = decodeURIComponent((req.url ?? "").split("?")[0]);
+    if (!url.startsWith(`${root}/`)) return next();
+    const file = path.resolve(base, `.${url.slice(root.length)}`);
+    if (!file.startsWith(base + path.sep) || !fs.existsSync(file) || !fs.statSync(file).isFile()) {
+      res.statusCode = 404;
+      return res.end("not found");
+    }
+    res.setHeader("Content-Type", TYPES[path.extname(file)] ?? "application/octet-stream");
+    res.setHeader("Cache-Control", "no-cache");
+    res.end(fs.readFileSync(file));
+  };
+}
+
 // https://vite.dev/config/
-export default defineConfig(() => ({
+export default defineConfig(({ mode }) => {
+  // which platform (src/lib/platform) this build runs on: desktop (Tauri) unless VITE_TARGET=web or --mode web
+  const target: "desktop" | "web" = (process.env.VITE_TARGET || (mode === "web" ? "web" : "desktop")) === "web" ? "web" : "desktop";
+  // web target: the tile tree's URL (src/lib/platform/web.ts reads the same variable) and, in dev, its folder
+  const tileRoot = (process.env.VITE_TILE_ROOT || "/tiles").replace(/\/+$/, "");
+  const tilesDir = process.env.WEB_TILES_DIR || new URL("../web-tiles", import.meta.url).pathname;
+  return {
+  define: { "import.meta.env.VITE_TARGET": JSON.stringify(target) },
+  build: target === "web" ? { outDir: "dist-web" } : {},
   plugins: [
     react(),
+    {
+      // the web build swaps the desktop platform for the web one and refuses any Tauri package
+      name: "platform-target",
+      enforce: "pre" as const,
+      resolveId(source: string, importer: string | undefined) {
+        if (target !== "web") return null;
+        if (source.startsWith("@tauri-apps/")) this.error(`the web build must not import ${source} (from ${importer}); go through src/lib/platform`);
+        if (source === "./desktop" && importer?.startsWith(platformDir) && importer.endsWith("/index.ts")) return `${platformDir}web.ts`;
+        return null;
+      },
+    },
+    {
+      // web target: npm run dev:web (and vite preview --mode web) serve local tiles at the tile root
+      name: "web-tiles",
+      configureServer(server) {
+        if (target === "web" && tileRoot.startsWith("/")) server.middlewares.use(serveTiles(tileRoot, tilesDir));
+      },
+      configurePreviewServer(server) {
+        if (target === "web" && tileRoot.startsWith("/")) server.middlewares.use(serveTiles(tileRoot, tilesDir));
+      },
+    },
     {
       // the help wiki lives outside the app folder: watch it so new articles and images appear in dev
       name: "watch-help-docs",
@@ -23,7 +80,8 @@ export default defineConfig(() => ({
   clearScreen: false,
   // 2. tauri expects a fixed port, fail if that port is not available
   server: {
-    port: 1420,
+    // the web target (npm run dev:web) uses its own port, so it never collides with `tauri dev` (1420)
+    port: target === "web" ? 1425 : 1420,
     strictPort: true,
     host: host || false,
     hmr: host
@@ -40,4 +98,5 @@ export default defineConfig(() => ({
       ignored: ["**/src-tauri/**"],
     },
   },
-}));
+  };
+});

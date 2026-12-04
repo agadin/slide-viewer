@@ -6,8 +6,7 @@
  *
  * CONTRACT: lib/keys.ts calls `stepSlide(±1)`; App/menus call `openFolder()` and `rescan()`.
  */
-import { listen } from "@tauri-apps/api/event";
-import { hasTauri, pathExists, pickFolder, scanFolder } from "./backend";
+import { pathExists, pickFolder, platform, scanFolder } from "./backend";
 import { useSettings } from "./settings";
 import { useStore } from "./store";
 import type { ScanEntry, ScanProgress, ScanResult } from "./types";
@@ -213,7 +212,7 @@ let scanSeq = 0;
 export async function openFolder(dir?: string, opts: { restoring?: boolean } = {}): Promise<void> {
   const root = dir ?? (await pickFolder());
   if (!root) return;
-  if (opts.restoring && hasTauri && !(await pathExists(root).catch(() => false))) {
+  if (opts.restoring && platform.can.openFolder && !(await pathExists(root).catch(() => false))) {
     useStore.getState().setBrowser({ root, scan: null, scanning: false, progress: null, error: `The last folder isn't available: ${root}` });
     return;
   }
@@ -230,14 +229,12 @@ export async function rescan(): Promise<void> {
   const live = () => seq === scanSeq && useStore.getState().browser.root === root;
   useStore.getState().setBrowser({ scanning: true, error: null, progress: { root, folders: 0, found: 0 } });
   let unlisten: (() => void) | null = null;
-  if (hasTauri) {
-    try {
-      unlisten = await listen<ScanProgress>("scan-progress", ({ payload }) => {
-        if (live() && payload.root === root) useStore.getState().setBrowser({ progress: payload });
-      });
-    } catch {
-      /* events unavailable: no progress, still scans */
-    }
+  try {
+    unlisten = await platform.listen<ScanProgress>("scan-progress", (payload) => {
+      if (live() && payload.root === root) useStore.getState().setBrowser({ progress: payload });
+    });
+  } catch {
+    /* events unavailable: no progress, still scans */
   }
   try {
     const scan = await scanFolder(root);

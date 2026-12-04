@@ -5,10 +5,14 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "dev:web": "vite --mode web",
     "build": "tsc && vite build",
+    "build:web": "tsc && vite build --mode web",
     "preview": "vite preview",
     "tauri": "tauri",
     "test:a11y": "node tests/ui/a11y-audit.mjs",
+    "test:a11y:web": "A11Y_TARGET=web node tests/ui/a11y-audit.mjs",
+    "test:web-e2e": "node tests/ui/web-e2e.mjs",
     "test:logic": "rolldown tests/logic.test.ts --platform node --format esm --no-codeSplitting -o tests/.out/logic.test.mjs --external jsdom && node tests/.out/logic.test.mjs ../test-data"
   },
   "dependencies": {

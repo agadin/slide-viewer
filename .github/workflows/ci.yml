@@ -1,6 +1,7 @@
-# Type check, logic tests (including the help-link check), web build, and the accessibility audit
-# (axe-core WCAG 2.1 AA on every screen + keyboard-only tasks, tests/ui/a11y-audit.mjs) on every
-# change to the app or its help pages.
+# Type check, logic tests (including the help-link check), the desktop and web builds, the accessibility
+# audit (axe-core WCAG 2.1 AA on every screen + keyboard-only tasks, tests/ui/a11y-audit.mjs) of both, and
+# the web build end to end (tests/ui/web-e2e.mjs: webexport → web build → browser) on every change to the
+# app or its help pages.
 name: CI
 on:
   push:
@@ -33,8 +34,12 @@ jobs:
       - name: Logic tests (coordinates, NDPA round trip, filters, browser, viewer, help links)
         # test-data/ (real NDP.view2 files) isn't in the repo; tests that need it skip themselves
         run: npm run test:logic
-      - name: Web build
+      - name: Frontend build (desktop target)
         run: npm run build
+      - name: Web build (VITE_TARGET=web, issue #4)
+        run: npm run build:web
+      - name: Web demo Worker (Access token check, tile path allowlist)
+        run: node --experimental-strip-types ../web/worker/test.mjs
 
   a11y:
     name: Accessibility audit
@@ -55,3 +60,39 @@ jobs:
         run: npx playwright install --with-deps chromium
       - name: WCAG 2.1 AA on every screen, and the study tasks with the keyboard only
         run: npm run test:a11y
+      - name: The same audit of the web build
+        run: npm run test:a11y:web
+
+  web-e2e:
+    name: Web build end to end
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        working-directory: app
+    env:
+      # the converter only has to run, not ship: skip the release profile's slow LTO
+      CARGO_PROFILE_RELEASE_LTO: "false"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - name: Rust (the version in rust-toolchain.toml)
+        run: rustup toolchain install
+      - name: Libraries the Tauri crate builds against on Linux
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev libxml2-utils
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: app/src-tauri
+          key: web-e2e
+      - run: npm ci
+      - name: Headless Chromium
+        run: npx playwright install --with-deps chromium
+      - name: Convert a generated image (webexport), build the web target, open it, pin, download and parse the .ndpa
+        run: npm run test:web-e2e

@@ -4,10 +4,9 @@
  * AdjustPrefs, BrowserPrefs); builders edit those, not this file. Settings: lib/settings.ts.
  */
 import { useEffect, useState, type ReactNode } from "react";
-import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useSettings } from "../lib/settings";
 import { hitRef, searchHelp } from "../lib/help";
-import { showHelp } from "../lib/backend";
+import { platform, showHelp } from "../lib/backend";
 import { IconInfo, IconPin, IconSliders, IconTarget, IconKeyboard, IconPerson } from "./icons";
 import { AboutPane } from "./AboutPane";
 import { Modal } from "./Modal";
@@ -35,9 +34,7 @@ export function PreferencesWindow() {
     <SettingsDialog
       asWindow
       onClose={() => {
-        getCurrentWindow()
-          .close()
-          .catch(() => window.close());
+        void platform.closeWindow();
       }}
     />
   );

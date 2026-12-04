@@ -1,7 +1,5 @@
-import { inRealApp } from "../lib/backend";
+import { platform, type AppUpdate as Update } from "../lib/backend";
 import { useEffect, useState } from "react";
-import { check, type Update } from "@tauri-apps/plugin-updater";
-import { relaunch } from "@tauri-apps/plugin-process";
 import { useStore } from "../lib/store";
 import { useMenuEvent } from "../lib/menu";
 import "./release.css";
@@ -13,7 +11,7 @@ type State =
   | { kind: "uptodate" }
   | { kind: "error"; msg: string };
 
-const inTauri = inRealApp;
+const inTauri = () => platform.can.updater;
 
 /**
  * Checks GitHub Releases for a newer version once at launch (quietly) and from
@@ -24,7 +22,7 @@ export function UpdateBanner() {
 
   const run = async (manual: boolean) => {
     try {
-      const update = await check();
+      const update = await platform.checkForUpdate();
       if (update) setSt({ kind: "available", update });
       else if (manual) setSt({ kind: "uptodate" });
     } catch (e) {
@@ -54,7 +52,7 @@ export function UpdateBanner() {
         }
       });
       await useStore.getState().flushAll();
-      await relaunch();
+      await platform.relaunch();
     } catch (e) {
       setSt({ kind: "error", msg: String(e) });
     }

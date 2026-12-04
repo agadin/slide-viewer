@@ -20,6 +20,7 @@ export const IconRedo = () => <S d="M10.5 4l3 3-3 3M13 7H6.5a4 4 0 0 0 0 8H8" />
 export const IconCheck = () => <S d="M3 8.5 6.5 12 13 4.5" />;
 export const IconCross = () => <S d="M4 4l8 8M12 4l-8 8" />;
 export const IconExport = () => <S d="M8 2v8M5 5l3-3 3 3M3 10v3.5h10V10" />;
+export const IconImport = () => <S d="M8 2v8M5 7l3 3 3-3M3 10v3.5h10V10" />;
 export const IconSliders = () => <S d="M2.5 4.5h7M12.5 4.5h1M2.5 11.5h1M6.5 11.5h7M11 3v3M5 10v3" />;
 export const IconClose = () => <S d="M4 4l8 8M12 4l-8 8" size={12} />;
 export const IconChevL = () => <S d="M10 3.5 5.5 8l4.5 4.5" size={11} />;

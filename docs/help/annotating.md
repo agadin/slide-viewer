@@ -102,6 +102,21 @@ There's no Save button. A second after each change, the annotations for the slid
 - If an `.ndpa` file can't be read, the panel says so, and the app won't overwrite it.
 - An `.ndpa` file you were given (by your instructor, or saved from NDP.view2) opens with the slide automatically when it has the matching name. Everything in it is shown, and anything Slide Viewer doesn't understand is kept unchanged when it saves.
 
+### In the web version
+
+The web version of Slide Viewer shows the course's slide library in your browser. There are no files next to the slides there, so annotations are saved in the browser instead, still automatically and per slide: they're there when you come back in the same browser, but not on another computer or after you clear the browser's site data.
+
+- **Download .ndpa** (at the bottom of the Annotations tab) saves the slide's annotations as an `.ndpa` file, named after the slide (`VMS104.ndpi.ndpa`). It opens in NDP.view2 and in the desktop app.
+- **Import .ndpa…** loads an `.ndpa` file from your computer onto the open slide, replacing the annotations it has.
+- **Download all** (at the bottom of the slide list, or **Download All Annotations (.zip)** in the menu under the library's name at the top of it) saves the annotations of every slide in one `.zip` file, with one `.ndpa` file per slide (`VMS104.ndpi.ndpa`, …). Unzip it to open them in NDP.view2 or the desktop app, or to import them here again.
+- Snapshots download as PNG files. Only the slides in the library can be opened, each with one focal plane.
+
+#### Kept for 7 days
+
+Annotations saved in the browser aren't tied to your name, and they're kept only while you keep using the web version: they are removed after **7 days without a visit**. Each time you open the web version, and while you work in it, the 7 days start again.
+
+When you come back after more than 7 days, a message says when your last visit was and that the annotations from it will be removed. Choose **Download all first** to get the `.zip` described above before they go, or **Remove**. Either way they're removed from the browser, and you start with no annotations. To keep your work longer, download it now and then.
+
 ## Working with NDP.view2
 
 Files go both ways. NDP.view2 opens annotations made here, and Slide Viewer opens annotations made in NDP.view2: pins, rulers, freehand outlines, circles and rectangles. Open freehand lines and arrows from NDP.view2 are shown too; arrows can be renamed, recoloured and deleted but not moved. Positions are stored in nanometres from the centre of the glass slide, as NDP.view2 does, so a pin lands on the same cell in both programs.
