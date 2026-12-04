@@ -31,3 +31,5 @@ app/src-tauri/frameworks
 
 # web demo tiles (course material, issue #4)
 web-tiles/
+# web demo upload keys (never commit)
+web/.env.r2

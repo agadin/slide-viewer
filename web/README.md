@@ -75,7 +75,7 @@ Deploy:
 
 ```sh
 cd app && npm run build:web                      # app/dist-web
-rclone copy ../web-tiles r2demo:slide-viewer-demo --transfers 64 --checkers 64 --fast-list   # tiles (S3 API key)
+web/upload-tiles.sh                              # tiles (keys in web/.env.r2)
 cd ../web/worker && node test.mjs && npx wrangler@4 deploy
 ```
 
