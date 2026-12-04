@@ -1855,7 +1855,9 @@ html :is(.prefs-search, .lsearch, .sv-search, .hp-search, .num):focus-within {
   outline-offset: 2px;
   box-shadow: 0 0 0 2px var(--focus-halo), 0 0 0 6px var(--focus-halo);
 }
-html :is(.prefs-search, .lsearch, .sv-search, .hp-search, .num) input:focus-visible {
+/* ":focus" again only for weight: the general rule above scores (0,3,1) through its [tabindex]:not(…) entry,
+   and without it this one (0,2,2) lost, so the input drew a second ring inside its wrapper's */
+html :is(.prefs-search, .lsearch, .sv-search, .hp-search, .num) input:focus-visible:focus {
   outline: none;
   box-shadow: none;
 }

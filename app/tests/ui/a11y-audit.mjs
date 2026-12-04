@@ -384,6 +384,17 @@ async function axeScreens(ctx, page) {
     await page.evaluate(async (f) => (await window.__svMod("/src/lib/browser.ts")).openFolder(f), FOLDER);
     await page.waitForSelector('[role="treeitem"]');
     await audit(page, "slide browser with a folder");
+    // a search field shows one focus ring, on its box; the input inside draws none of its own (it did: two rings)
+    await page.locator(".br-search input").focus();
+    check(
+      await page.evaluate(() => {
+        const i = document.querySelector(".br-search input");
+        const c = getComputedStyle(i);
+        const w = getComputedStyle(i.closest(".br-search"));
+        return c.outlineStyle === "none" && c.boxShadow === "none" && w.outlineStyle !== "none";
+      }),
+      "the focused slide search shows a single ring, on its box"
+    );
     await page.evaluate(async () => {
       const b = await window.__svMod("/src/lib/browser.ts");
       const { useStore } = await window.__svMod("/src/lib/store.ts");
