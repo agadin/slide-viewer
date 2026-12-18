@@ -580,6 +580,19 @@ async function axeScreens(ctx, page) {
       await audit(prefs, `preferences: ${panes[i].trim()}`);
       await shot(prefs, `prefs-${panes[i].trim().toLowerCase().replace(/[^a-z]+/g, "-")}`);
     }
+    // a narrow Preferences window: long choice rows (Pin look: six options) wrap instead of running off the edge
+    {
+      const size = prefs.viewportSize();
+      await prefs.setViewportSize({ width: 820, height: 800 });
+      await prefs.locator(".prefs-nav > button:not(.btn)", { hasText: "Pins" }).click();
+      await sleep(250);
+      const over = await prefs.evaluate(() =>
+        [...document.querySelectorAll(".prow2 .ctl > *")].filter((el) => el.getBoundingClientRect().right > el.closest(".prow2").getBoundingClientRect().right + 1).length,
+      );
+      check(over === 0, "Pins & shapes in a narrow window: no control runs past its row", `${over} do`);
+      await shot(prefs, "prefs-pins-narrow");
+      await prefs.setViewportSize(size);
+    }
     // high contrast + larger text
     await prefs.evaluate(async () => {
       const { useSettings } = await window.__svMod("/src/lib/settings.ts");
