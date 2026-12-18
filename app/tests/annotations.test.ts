@@ -15,6 +15,7 @@ import {
   EDGE_WHITE,
   handlesOf,
   hitTest,
+  markerGeom,
   meanLuma,
   makeAnnotation,
   MAX_FREEHAND_HANDLES,
@@ -26,6 +27,7 @@ import {
 } from "../src/lib/annotations";
 import { choosePaths } from "../src/lib/autosave";
 import { useStore } from "../src/lib/store";
+import * as settingsMod from "../src/lib/settings";
 import type { Annotation } from "../src/lib/types";
 import type { ViewerCoords } from "../src/lib/viewerContext";
 
@@ -461,6 +463,29 @@ test("annotations: adaptive pin edge", () => {
   eq(edgeColor("auto", null), EDGE_WHITE, "adaptive, unreadable: white");
   eq(edgeColor("white", 0.95), EDGE_WHITE, "white stays white");
   eq(edgeColor("black", 0.05), EDGE_BLACK, "black stays black");
+});
+
+test("annotations: pin and flag looks (Preferences, display only)", () => {
+  const p = { x: 100, y: 100 };
+  for (const m of ["bullseye", "crosshair"] as const) {
+    const g = markerGeom(m, p, 20);
+    ok(g.centred && g.head.x === 100 && g.head.y === 100, `${m} is centred on its point`);
+  }
+  for (const m of ["pushpin", "flag", "teardrop", "arrow"] as const) ok(markerGeom(m, p, 20).head.y < 100, `${m} points at it from above`);
+  const { useSettings } = settingsMod;
+  const before = useSettings.getState().s.annotations;
+  useSettings.getState().setSection("annotations", { pinLook: "bullseye" });
+  const k = 0.01;
+  const coords = {
+    nmToScreen: (q: { x: number; y: number }) => ({ x: q.x * k, y: q.y * k }),
+    screenToNm: (q: { x: number; y: number }) => ({ x: q.x / k, y: q.y / k }),
+    screenPxPerNm: () => k,
+  } as unknown as ViewerCoords;
+  const pin = makeAnnotation("pin", [{ x: 10000, y: 10000 }], { color: "#00ff00", items: [] });
+  eq(hitTest(coords, [pin], { x: 92, y: 106 })?.id, pin.id, "a bullseye is hit all round its point");
+  const out = serializeNdpa(emptyNdpa(), [pin]);
+  ok(!/bullseye/i.test(out), "the look isn't written to the .ndpa");
+  useSettings.getState().setSection("annotations", { pinLook: before.pinLook });
 });
 
 test("autosave: where to read and write", () => {

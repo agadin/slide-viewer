@@ -22,6 +22,8 @@ Right-click a pin or shape for its own menu: **Rename**, **Style ▸** (pin or f
 
 Pins and flags are the two pin icons NDP.view2 uses, and both open there unchanged. Their needle (or pole) narrows to a sharp point, and an edge runs round the whole icon, so you can see exactly where it points on any stain. In **Preferences ▸ Pins & shapes**, **Pin edge** makes the edge thinner or thicker (or turns it off), and **Edge colour** sets it to white, black or **Adaptive** (the default): black where the slide is pale, white where it's dark, chosen for each pin.
 
+**Pin look** and **Flag look** (same place) change how pins and flags are drawn: push-pin, flag, teardrop, bullseye, cross-hair or arrow. Bullseye and cross-hair are centred on the point; the others point at it. This only changes how they look in Slide Viewer: the `.ndpa` file still holds an ordinary pin or flag, so NDP.view2 and your instructor's grading see no difference.
+
 ## The tools
 
 The keys below pick a tool directly. For buttons, turn on the tool bar in **Preferences ▸ Viewing ▸ tool bar**; it then sits at the bottom of the slide.

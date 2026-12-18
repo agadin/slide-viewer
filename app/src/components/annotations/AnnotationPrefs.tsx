@@ -1,7 +1,9 @@
 /**
  * Preferences ▸ Pins & shapes (settings.annotations). Owner: annotations (CONTRACTS.md).
  */
-import { PIN_EDGE_COLORS, PIN_EDGES, useSettings } from "../../lib/settings";
+import { useEffect, useRef } from "react";
+import { MARKERS, PIN_EDGE_COLORS, PIN_EDGES, useSettings, type Marker } from "../../lib/settings";
+import { drawMarker, edgeColor } from "../../lib/annotations";
 import { PIN_COLORS } from "../../lib/ndpa";
 import { Check, PrefGroup, PrefRow, Seg } from "../prefsUi";
 import "./annotations.css";
@@ -22,6 +24,38 @@ const LINK_COLORS: [string, string][] = [
   ["#ffffff", "white"],
 ];
 
+/** a small picture of a marker look, drawn with the slide's own drawing code */
+function MarkerPreview({ m, color, edge, edgeMode }: { m: Marker; color: string; edge: number; edgeMode: string }) {
+  const ref = useRef<HTMLCanvasElement>(null);
+  useEffect(() => {
+    const cv = ref.current;
+    const ctx = cv?.getContext("2d");
+    if (!cv || !ctx) return;
+    const dpr = window.devicePixelRatio || 1;
+    cv.width = cv.height = 40 * dpr;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, 40, 40);
+    const centred = m === "bullseye" || m === "crosshair";
+    // the panel is dark: adaptive shows the white edge here
+    drawMarker(ctx, m, centred ? 20 : 12, centred ? 20 : 32, color, 18, false, edge, edgeColor(edgeMode === "black" ? "black" : "white", null));
+  }, [m, color, edge, edgeMode]);
+  return <canvas ref={ref} width={40} height={40} style={{ width: 40, height: 40 }} aria-hidden />;
+}
+
+function MarkerPicker({ value, onChange, label }: { value: Marker; onChange: (m: Marker) => void; label: string }) {
+  const a = useSettings((s) => s.s.annotations);
+  return (
+    <div className="ann-markers" role="group" aria-label={label}>
+      {MARKERS.map(([m, name]) => (
+        <button key={m} type="button" className={`ann-marker ${value === m ? "on" : ""}`} aria-pressed={value === m} title={name} onClick={() => onChange(m)}>
+          <MarkerPreview m={m} color={a.defaultColor} edge={a.pinEdge} edgeMode={a.pinEdgeColor} />
+          <span>{name}</span>
+        </button>
+      ))}
+    </div>
+  );
+}
+
 export function AnnotationPrefs() {
   const a = useSettings((s) => s.s.annotations);
   const set = (p: Partial<typeof a>) => useSettings.getState().setSection("annotations", p);
@@ -41,6 +75,12 @@ export function AnnotationPrefs() {
               />
             ))}
           </div>
+        </PrefRow>
+        <PrefRow label="Pin look" help="How pins are drawn here. Saved files still hold an ordinary pin, so NDP.view2 and grading see no difference.">
+          <MarkerPicker label="Pin look" value={a.pinLook ?? "pushpin"} onChange={(m) => set({ pinLook: m })} />
+        </PrefRow>
+        <PrefRow label="Flag look" help="How flags are drawn here. Saved files still hold an ordinary flag.">
+          <MarkerPicker label="Flag look" value={a.flagLook ?? "flag"} onChange={(m) => set({ flagLook: m })} />
         </PrefRow>
         <PrefRow label="Pin edge" help="An outline round pins and flags, so they stand out from the slide. Thicker is easier to see, thinner covers less of the slide.">
           <Seg

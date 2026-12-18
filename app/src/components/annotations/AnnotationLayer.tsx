@@ -34,6 +34,7 @@ import { useCallback, useEffect, useRef, useState, type RefObject } from "react"
 import type OpenSeadragon from "openseadragon";
 import { useViewer, useViewerFrame } from "../../lib/viewerContext";
 import { isTilted, useStore } from "../../lib/store";
+import { annotationStyle } from "../../lib/a11y";
 import { zoomItems } from "./viewerMenu";
 import { useSettings } from "../../lib/settings";
 import type { Pt } from "../../lib/coords";
@@ -59,7 +60,8 @@ import {
   useAnnUi,
   withVertex,
   drawLabel,
-  pinHead,
+  markerFor,
+  markerGeom,
   PIN_SIZE,
   type Hit,
   anchorOf,
@@ -111,6 +113,8 @@ export function AnnotationLayer() {
   const showTitles = useSettings((s) => s.s.annotations.showTitles);
   const pinEdge = useSettings((s) => s.s.annotations.pinEdge);
   const pinEdgeColor = useSettings((s) => s.s.annotations.pinEdgeColor);
+  const pinLook = useSettings((s) => s.s.annotations.pinLook);
+  const flagLook = useSettings((s) => s.s.annotations.flagLook);
 
   const newItem = useCallback(
     (kind: Annotation["kind"], points: PtNm[], extra: { radiusNm?: number; closed?: boolean; color?: string; pinStyle?: PinStyle } = {}) => {
@@ -229,15 +233,16 @@ export function AnnotationLayer() {
     const editing = st.annotations.items.find((a) => a.id === st.annotations.editingId);
     if (ed && editing) {
       const s = coords.nmToScreen(editing.points[0]);
-      const at = editing.kind === "pin" ? pinHead(s) : s;
-      ed.style.left = `${at.x + (editing.kind === "pin" ? PIN_SIZE * 0.45 : 8)}px`;
+      const g = editing.kind === "pin" ? markerGeom(markerFor(editing.pinStyle), s, PIN_SIZE * annotationStyle().pinScale) : null;
+      const at = g ? g.head : s;
+      ed.style.left = `${at.x + (g ? g.r + 4 : 8)}px`;
       ed.style.top = `${at.y - 13}px`;
     }
   }, [coords, viewer, newItem]);
 
   useViewerFrame(draw);
   const a11yLook = useSettings((s) => s.s.a11y); // a11y(visual): repaint when Preferences ▸ Accessibility changes
-  useEffect(draw, [draw, items, selection, hidden, revealed, showLinkOnly, showTitles, pinEdge, pinEdgeColor, editingId, tool, a11yLook]);
+  useEffect(draw, [draw, items, selection, hidden, revealed, showLinkOnly, showTitles, pinEdge, pinEdgeColor, pinLook, flagLook, editingId, tool, a11yLook]);
 
   // ---------------------------------------------------------------- helpers
   const cancelGesture = useCallback(() => {
