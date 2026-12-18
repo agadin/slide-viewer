@@ -70,6 +70,8 @@ export interface AnnotationSettings {
    */
   pinLook: Marker;
   flagLook: Marker;
+  /** the stain shown behind the pin preview in Preferences (click it for the next one) */
+  previewStain: string;
 }
 export type PinEdgeColor = "white" | "black" | "auto";
 /** the marker drawn for a pin or a flag (Preferences ▸ Pins & shapes ▸ Pin look / Flag look) */
@@ -91,6 +93,7 @@ const annotationDefaults: AnnotationSettings = {
   pinEdgeColor: "auto",
   pinLook: "pushpin",
   flagLook: "flag",
+  previewStain: "he",
 };
 /** the choices for pinEdge in Preferences ▸ Pins & shapes */
 export const PIN_EDGES: [string, string][] = [

@@ -578,6 +578,7 @@ async function axeScreens(ctx, page) {
       await prefs.locator(".prefs-nav > button:not(.btn)").nth(i).click();
       await sleep(200);
       await audit(prefs, `preferences: ${panes[i].trim()}`);
+      await shot(prefs, `prefs-${panes[i].trim().toLowerCase().replace(/[^a-z]+/g, "-")}`);
     }
     // high contrast + larger text
     await prefs.evaluate(async () => {
