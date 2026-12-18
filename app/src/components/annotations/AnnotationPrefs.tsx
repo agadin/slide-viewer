@@ -1,7 +1,7 @@
 /**
  * Preferences ▸ Pins & shapes (settings.annotations). Owner: annotations (CONTRACTS.md).
  */
-import { useSettings } from "../../lib/settings";
+import { PIN_EDGES, useSettings } from "../../lib/settings";
 import { PIN_COLORS } from "../../lib/ndpa";
 import { Check, PrefGroup, PrefRow, Seg } from "../prefsUi";
 import "./annotations.css";
@@ -41,6 +41,13 @@ export function AnnotationPrefs() {
               />
             ))}
           </div>
+        </PrefRow>
+        <PrefRow label="White edge" help="A white outline round pins and flags, so they show on dark structures. Thicker is easier to see, thinner covers less of the slide.">
+          <Seg
+            value={String(a.pinEdge)}
+            options={PIN_EDGES.some(([v]) => v === String(a.pinEdge)) ? PIN_EDGES : [...PIN_EDGES, [String(a.pinEdge), `${a.pinEdge} px`]]}
+            onChange={(v) => set({ pinEdge: Number(v) })}
+          />
         </PrefRow>
         <PrefRow label="Titles">
           <Check checked={a.showTitles} onChange={(v) => set({ showTitles: v })}>

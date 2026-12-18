@@ -108,6 +108,7 @@ export function AnnotationLayer() {
   const showLinkOnly = useAnnUi((s) => s.showLinkOnly);
   const jump = useAnnUi((s) => s.jump);
   const showTitles = useSettings((s) => s.s.annotations.showTitles);
+  const pinEdge = useSettings((s) => s.s.annotations.pinEdge);
 
   const newItem = useCallback(
     (kind: Annotation["kind"], points: PtNm[], extra: { radiusNm?: number; closed?: boolean; color?: string; pinStyle?: PinStyle } = {}) => {
@@ -230,7 +231,7 @@ export function AnnotationLayer() {
 
   useViewerFrame(draw);
   const a11yLook = useSettings((s) => s.s.a11y); // a11y(visual): repaint when Preferences ▸ Accessibility changes
-  useEffect(draw, [draw, items, selection, hidden, revealed, showLinkOnly, showTitles, editingId, tool, a11yLook]);
+  useEffect(draw, [draw, items, selection, hidden, revealed, showLinkOnly, showTitles, pinEdge, editingId, tool, a11yLook]);
 
   // ---------------------------------------------------------------- helpers
   const cancelGesture = useCallback(() => {

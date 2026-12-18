@@ -60,13 +60,23 @@ export interface AnnotationSettings {
   autosaveMs: number;
   /** colour of the links to annotations in a slide description ("#rrggbb"); they're bold too */
   linkColor: string;
+  /** width (px) of the white outline round pin and flag icons, so they show on dark structures; 0 = none */
+  pinEdge: number;
 }
 const annotationDefaults: AnnotationSettings = {
   defaultColor: "#00ff00",
   showTitles: true,
   autosaveMs: 1000,
   linkColor: "#6cb8ff",
+  pinEdge: 1.5,
 };
+/** the choices for pinEdge in Preferences ▸ Pins & shapes */
+export const PIN_EDGES: [string, string][] = [
+  ["0", "None"],
+  ["1.5", "Thin"],
+  ["3", "Medium"],
+  ["5", "Thick"],
+];
 // ================================================================ end annotations
 
 // ================================================================ filters (owner: filters)

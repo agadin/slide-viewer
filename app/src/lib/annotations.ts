@@ -15,6 +15,7 @@ import type { ViewerCoords } from "./viewerContext";
 import type { Pt } from "./coords";
 import { uid } from "./util";
 import { useStore } from "./store";
+import { useSettings } from "./settings";
 import { area, dist, fmtArea, fmtLength, perimeter } from "./measure";
 import { anchorOf, nearestPinColor, newSource, nextNdpaId, type NdpaDocument } from "./ndpa";
 import { annotationStyle, colorName, type AnnotationStyle } from "./a11y"; // a11y(visual)
@@ -390,15 +391,18 @@ const SEL = "#8cc8ff";
  * A pin's needle or a flag's pole: a thin wedge from the point (x0, y0), where it ends in a sharp tip,
  * to (x1, y1), where it is `w` px wide. White with a dark edge, so it shows on any stain.
  */
-function drawNeedle(ctx: CanvasRenderingContext2D, x0: number, y0: number, x1: number, y1: number, w: number) {
+function needlePath(ctx: CanvasRenderingContext2D, x0: number, y0: number, x1: number, y1: number, w: number) {
   const len = Math.hypot(x1 - x0, y1 - y0) || 1;
   const nx = (-(y1 - y0) / len) * (w / 2), ny = ((x1 - x0) / len) * (w / 2);
-  ctx.save();
   ctx.beginPath();
   ctx.moveTo(x0, y0);
   ctx.lineTo(x1 + nx, y1 + ny);
   ctx.lineTo(x1 - nx, y1 - ny);
   ctx.closePath();
+}
+function drawNeedle(ctx: CanvasRenderingContext2D, x0: number, y0: number, x1: number, y1: number, w: number) {
+  ctx.save();
+  needlePath(ctx, x0, y0, x1, y1, w);
   ctx.lineJoin = "round";
   // a dark edge, then a white core: the core shows on dark structures, the edge on pale ones
   ctx.lineWidth = 2;
@@ -409,10 +413,37 @@ function drawNeedle(ctx: CanvasRenderingContext2D, x0: number, y0: number, x1: n
   ctx.restore();
 }
 
+/**
+ * The white outline round a pin or flag icon (Preferences ▸ Pins & shapes ▸ White edge): each part's
+ * outline stroked wide in white underneath it, so the icon stands off dark structures. `edge` = px of white.
+ */
+function whiteEdge(ctx: CanvasRenderingContext2D, edge: number, paths: (() => void)[]) {
+  if (!(edge > 0)) return;
+  ctx.save();
+  ctx.lineJoin = "round";
+  ctx.lineCap = "round";
+  ctx.lineWidth = 2 + 2 * edge; // the dark edge is 1 px each side; the white goes beyond it
+  ctx.strokeStyle = "rgba(255,255,255,0.95)";
+  for (const p of paths) {
+    p();
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
 /** NDP.view-style flag: pole foot at (x, y), the flag waving off the top of the pole */
-export function drawFlag(ctx: CanvasRenderingContext2D, x: number, y: number, color: string, size = PIN_SIZE, selected = false) {
+export function drawFlag(ctx: CanvasRenderingContext2D, x: number, y: number, color: string, size = PIN_SIZE, selected = false, edge = 0) {
   const top = y - size * 1.05;
   const w = size * 0.62, h = size * 0.42;
+  const poleW = Math.max(3, size * 0.2);
+  const cloth = () => {
+    ctx.beginPath();
+    ctx.moveTo(x, top);
+    ctx.quadraticCurveTo(x + w * 0.5, top - h * 0.18, x + w, top + h * 0.08);
+    ctx.lineTo(x + w, top + h * 0.92);
+    ctx.quadraticCurveTo(x + w * 0.5, top + h * 0.82, x, top + h);
+    ctx.closePath();
+  };
   ctx.save();
   ctx.lineCap = "round";
   ctx.lineJoin = "round";
@@ -423,15 +454,11 @@ export function drawFlag(ctx: CanvasRenderingContext2D, x: number, y: number, co
     ctx.strokeStyle = SEL;
     ctx.stroke();
   }
+  whiteEdge(ctx, edge, [() => needlePath(ctx, x, y, x, top + h * 0.5, poleW), cloth]);
   // pole: sharp at the foot (the point that counts), wider at the top
-  drawNeedle(ctx, x, y, x, top + h * 0.5, Math.max(3, size * 0.2));
+  drawNeedle(ctx, x, y, x, top + h * 0.5, poleW);
   // cloth, with a slight wave
-  ctx.beginPath();
-  ctx.moveTo(x, top);
-  ctx.quadraticCurveTo(x + w * 0.5, top - h * 0.18, x + w, top + h * 0.08);
-  ctx.lineTo(x + w, top + h * 0.92);
-  ctx.quadraticCurveTo(x + w * 0.5, top + h * 0.82, x, top + h);
-  ctx.closePath();
+  cloth();
   ctx.fillStyle = color;
   ctx.fill();
   ctx.lineWidth = 1.1;
@@ -441,19 +468,27 @@ export function drawFlag(ctx: CanvasRenderingContext2D, x: number, y: number, co
 }
 
 /** a pin in its NDP.view icon style */
-export function drawPinStyled(ctx: CanvasRenderingContext2D, style: PinStyle | undefined, x: number, y: number, color: string, size = PIN_SIZE, selected = false) {
-  if (style === "flag") drawFlag(ctx, x, y, color, size, selected);
-  else drawPin(ctx, x, y, color, size, selected);
+export function drawPinStyled(ctx: CanvasRenderingContext2D, style: PinStyle | undefined, x: number, y: number, color: string, size = PIN_SIZE, selected = false, edge = 0) {
+  if (style === "flag") drawFlag(ctx, x, y, color, size, selected, edge);
+  else drawPin(ctx, x, y, color, size, selected, edge);
 }
 
 /** NDP.view-style push-pin, needle tip at (x, y) */
-export function drawPin(ctx: CanvasRenderingContext2D, x: number, y: number, color: string, size = PIN_SIZE, selected = false) {
+export function drawPin(ctx: CanvasRenderingContext2D, x: number, y: number, color: string, size = PIN_SIZE, selected = false, edge = 0) {
   const { x: hx, y: hy } = pinHead({ x, y }, size);
   const r = size * 0.34;
+  const needleW = Math.max(3, size * 0.22);
   ctx.save();
   ctx.lineCap = "round";
+  whiteEdge(ctx, edge, [
+    () => needlePath(ctx, x, y, hx - r * 0.3, hy + r * 0.3, needleW),
+    () => {
+      ctx.beginPath();
+      ctx.arc(hx, hy, r, 0, Math.PI * 2);
+    },
+  ]);
   // needle: sharp at the point (the point that counts), widening into the head
-  drawNeedle(ctx, x, y, hx - r * 0.3, hy + r * 0.3, Math.max(3, size * 0.22));
+  drawNeedle(ctx, x, y, hx - r * 0.3, hy + r * 0.3, needleW);
   if (selected) {
     ctx.beginPath();
     ctx.arc(hx, hy, r + 4, 0, Math.PI * 2);
@@ -573,6 +608,7 @@ export function paintAnnotations(ctx: CanvasRenderingContext2D, coords: ViewerCo
   const pxPerNm = coords.screenPxPerNm();
   const ax = annotationStyle(); // a11y(visual)
   const ps = PIN_SIZE * ax.pinScale;
+  const edge = Number(useSettings.getState().s.annotations.pinEdge ?? 1.5); // Preferences ▸ Pins & shapes ▸ White edge
   ctx.save();
   ctx.scale(scale, scale);
   ctx.lineJoin = "round";
@@ -585,7 +621,7 @@ export function paintAnnotations(ctx: CanvasRenderingContext2D, coords: ViewerCo
     const color = a.color || "#00ff00";
     if (a.kind === "pin") {
       if (ax.halo) drawPinHalo(ctx, a.pinStyle, s[0].x, s[0].y, ps);
-      drawPinStyled(ctx, a.pinStyle, s[0].x, s[0].y, color, ps, selected);
+      drawPinStyled(ctx, a.pinStyle, s[0].x, s[0].y, color, ps, selected, edge);
     } else if (a.kind === "circle") {
       ctx.beginPath();
       ctx.arc(s[0].x, s[0].y, Math.max(0.5, (a.radiusNm ?? 0) * pxPerNm), 0, Math.PI * 2);
