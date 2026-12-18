@@ -31,7 +31,11 @@ case "${1:?mac or windows}" in
   windows)
     n="openslide-bin-$VERSION-windows-x64"
     get "$n.zip" "$SHA_WIN"
-    (cd "$TMP" && unzip -q "$n.zip")
+    # unzip where there is one; GitHub's Windows runners dropped it (Dec 2026), but have 7-Zip and PowerShell
+    if command -v unzip >/dev/null; then (cd "$TMP" && unzip -q "$n.zip")
+    elif command -v 7z >/dev/null; then (cd "$TMP" && 7z x -y "$n.zip" >/dev/null)
+    else (cd "$TMP" && powershell -NoProfile -Command "Expand-Archive -Force '$n.zip' .")
+    fi
     rm -rf "$T/lib" && mkdir -p "$T/lib"
     cp "$TMP/$n/bin/libopenslide-1.dll" "$T/lib/"
     cp "$TMP/$n/licenses/OpenSlide/COPYING.LESSER" "$T/lib/OpenSlide-LICENSE.txt"
