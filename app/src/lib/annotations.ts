@@ -304,9 +304,16 @@ export interface Hit {
 }
 
 const MAX_HANDLES = 400;
+/**
+ * A freehand outline with more points than this was drawn by dragging (a point every few px): its points
+ * get no squares, which would bury the line and catch every drag on the outline. Click-by-click outlines
+ * (a handful of points) keep them.
+ */
+export const MAX_FREEHAND_HANDLES = 40;
 /** edit handles of an annotation in screen space */
-export function handlesOf(coords: ViewerCoords, a: Annotation): { h: Handle; p: Pt }[] {
+export function handlesOf(coords: ViewerCoords, a: Pick<Annotation, "kind" | "points" | "radiusNm">): { h: Handle; p: Pt }[] {
   if (!editable(a) || a.kind === "pin") return [];
+  if (a.kind === "freehand" && a.points.length > MAX_FREEHAND_HANDLES) return [];
   if (a.kind === "circle") {
     const c = coords.nmToScreen(a.points[0]);
     const r = (a.radiusNm ?? 0) * coords.screenPxPerNm();
@@ -379,6 +386,29 @@ const INK = "rgba(18,18,18,0.9)";
 const FONT = '500 12px "IBM Plex Sans", -apple-system, "Segoe UI", sans-serif';
 const SEL = "#8cc8ff";
 
+/**
+ * A pin's needle or a flag's pole: a thin wedge from the point (x0, y0), where it ends in a sharp tip,
+ * to (x1, y1), where it is `w` px wide. White with a dark edge, so it shows on any stain.
+ */
+function drawNeedle(ctx: CanvasRenderingContext2D, x0: number, y0: number, x1: number, y1: number, w: number) {
+  const len = Math.hypot(x1 - x0, y1 - y0) || 1;
+  const nx = (-(y1 - y0) / len) * (w / 2), ny = ((x1 - x0) / len) * (w / 2);
+  ctx.save();
+  ctx.beginPath();
+  ctx.moveTo(x0, y0);
+  ctx.lineTo(x1 + nx, y1 + ny);
+  ctx.lineTo(x1 - nx, y1 - ny);
+  ctx.closePath();
+  ctx.lineJoin = "round";
+  // a dark edge, then a white core: the core shows on dark structures, the edge on pale ones
+  ctx.lineWidth = 2;
+  ctx.strokeStyle = "rgba(0,0,0,0.85)";
+  ctx.stroke();
+  ctx.fillStyle = "#ffffff";
+  ctx.fill();
+  ctx.restore();
+}
+
 /** NDP.view-style flag: pole foot at (x, y), the flag waving off the top of the pole */
 export function drawFlag(ctx: CanvasRenderingContext2D, x: number, y: number, color: string, size = PIN_SIZE, selected = false) {
   const top = y - size * 1.05;
@@ -393,16 +423,8 @@ export function drawFlag(ctx: CanvasRenderingContext2D, x: number, y: number, co
     ctx.strokeStyle = SEL;
     ctx.stroke();
   }
-  // pole
-  ctx.beginPath();
-  ctx.moveTo(x, y);
-  ctx.lineTo(x, top);
-  ctx.lineWidth = 2.6;
-  ctx.strokeStyle = "rgba(255,255,255,0.55)";
-  ctx.stroke();
-  ctx.lineWidth = 1.4;
-  ctx.strokeStyle = "#3a3a3a";
-  ctx.stroke();
+  // pole: sharp at the foot (the point that counts), wider at the top
+  drawNeedle(ctx, x, y, x, top + h * 0.5, Math.max(3, size * 0.2));
   // cloth, with a slight wave
   ctx.beginPath();
   ctx.moveTo(x, top);
@@ -430,15 +452,8 @@ export function drawPin(ctx: CanvasRenderingContext2D, x: number, y: number, col
   const r = size * 0.34;
   ctx.save();
   ctx.lineCap = "round";
-  ctx.beginPath();
-  ctx.moveTo(x, y);
-  ctx.lineTo(hx - r * 0.5, hy + r * 0.5);
-  ctx.lineWidth = 2.6;
-  ctx.strokeStyle = "rgba(255,255,255,0.55)";
-  ctx.stroke();
-  ctx.lineWidth = 1.4;
-  ctx.strokeStyle = "#3a3a3a";
-  ctx.stroke();
+  // needle: sharp at the point (the point that counts), widening into the head
+  drawNeedle(ctx, x, y, hx - r * 0.3, hy + r * 0.3, Math.max(3, size * 0.22));
   if (selected) {
     ctx.beginPath();
     ctx.arc(hx, hy, r + 4, 0, Math.PI * 2);

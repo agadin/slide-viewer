@@ -715,7 +715,8 @@ button.phead:hover:not(:disabled) {
 .ctx-item:hover span:nth-child(2) {
   color: #06182a !important;
 }
-.ctx-item:hover .kbd {
+.ctx-item:hover .kbd,
+.ctx-item.hi .kbd {
   background: rgba(0, 0, 0, 0.12);
   border-color: rgba(0, 0, 0, 0.15);
   color: #06182a;

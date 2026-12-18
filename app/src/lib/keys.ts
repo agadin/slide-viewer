@@ -1,12 +1,13 @@
 /**
  * Global keyboard shortcuts for the main window. Owner: viewer (CONTRACTS.md).
  *
- *   V P R F C B      tools (TOOLS in lib/types.ts)        Esc        back to Pan, then clear the selection
+ *   V P R F C B      tools (TOOLS in lib/types.ts); the active tool's key again goes back to Pan
+ *   Esc              back to Pan, then clear the selection    ?          the keyboard shortcut legend
  *   ⌘Z / ⌘⇧Z / ⌘Y    undo / redo                           Delete ⌫   delete the selected annotations
  *   [ ]  ← →         previous / next slide in the folder   0  H       fit the slide
  *   +  −             zoom in / out                         ⇧ arrows   pan
  *   ,  .             rotate 90° left / right               ⇧, ⇧.      rotate by the free step (15°)
- *   PageUp/PageDown  focal plane up / down (z-stacks)      ⇧S         save a snapshot
+ *   PageUp/PageDown  focal plane up / down (z-stacks)      ⇧S         save a snapshot (⇧A: of an area)
  *   T  ⇧T            next / previous time point (time series)
  *   X                keyboard cursor on / off              N  ⇧N      select the next / previous annotation
  *   ← → ↑ ↓          with the keyboard cursor on (and the slide focused): pan a tenth of the view, ⇧ a quarter
@@ -108,6 +109,8 @@ export type KeyAction =
   | { kind: "plane"; dir: 1 | -1 }
   | { kind: "time"; dir: 1 | -1 }
   | { kind: "snapshot" }
+  | { kind: "snapshotArea" }
+  | { kind: "shortcuts" }
   | { kind: "cursor" }
   | { kind: "cycle"; dir: 1 | -1 };
 
@@ -137,8 +140,9 @@ export const KEYBOARD_KEYS: { keys: string; action: string; where?: string }[] =
   { keys: "⌥ + arrow", action: "Move the selected annotations (⌥⇧ for bigger steps)" },
   { keys: "F2 or ↵", action: "Rename the selected annotation" },
   { keys: "⇧F10 or the Menu key", action: "Menu for the selection, or at the cursor (style, colour, delete, add pin, zoom…)" },
-  { keys: "Esc", action: "Cancel the drawing, clear the selection (and hide a link-only annotation again), back to Pan, then keyboard cursor off" },
+  { keys: "Esc", action: "Cancel the drawing, back to Pan, clear the selection (and hide a link-only annotation again), then keyboard cursor off" },
   { keys: "Tab", action: "Leave the slide (the slide never keeps the focus)" },
+  { keys: "?", action: "The keyboard shortcut legend" },
   { keys: "In menus", action: "↑ ↓ Home End move, letters jump, → or ↵ opens a submenu, ← or Esc closes it, ↵ or Space picks, Tab closes" },
 ];
 
@@ -161,6 +165,8 @@ export function keyAction(e: KeyLike, ctx: KeyContext = {}): KeyAction | null {
     return null;
   }
   if (mod || e.altKey) return null;
+  // "?" is ⇧/ on most layouts, but a plain key on some
+  if (e.key === "?") return { kind: "shortcuts" };
   if (e.shiftKey) {
     if (k === "arrowleft") return { kind: "pan", fx: -KB_PAN_BIG, fy: 0 };
     if (k === "arrowright") return { kind: "pan", fx: KB_PAN_BIG, fy: 0 };
@@ -170,6 +176,7 @@ export function keyAction(e: KeyLike, ctx: KeyContext = {}): KeyAction | null {
     if (code === "Period" || k === ">") return { kind: "rotateFree", dir: 1 };
     if (k === "+") return { kind: "zoom", factor: 2 };
     if (k === "s") return { kind: "snapshot" };
+    if (k === "a") return { kind: "snapshotArea" };
     if (k === "n") return { kind: "cycle", dir: -1 };
     if (k === "t") return { kind: "time", dir: -1 };
     if (k === "_") return { kind: "zoom", factor: 0.5 };
@@ -234,7 +241,8 @@ export function runKeyAction(a: KeyAction): boolean {
       st.redo();
       return true;
     case "tool":
-      st.setTool(a.tool);
+      // the active drawing tool's key again stops it (back to Pan), like V
+      st.setTool(st.annotations.tool === a.tool ? "pan" : a.tool);
       return true;
     case "escape":
       if (st.annotations.tool !== "pan") st.setTool("pan");
@@ -275,8 +283,12 @@ export function runKeyAction(a: KeyAction): boolean {
     case "time":
       return stepTime(a.dir);
     case "snapshot":
+    case "snapshotArea":
       if (!st.slide.info) return false;
-      fireMenu("snapshot");
+      fireMenu(a.kind === "snapshot" ? "snapshot" : "snapshot_area");
+      return true;
+    case "shortcuts":
+      fireMenu("shortcuts");
       return true;
     case "cursor": {
       if (!st.slide.info) return false;
@@ -341,7 +353,7 @@ export function useGlobalKeys() {
     const onKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented || typing(e.target) || useStore.getState().ui.menu) return;
       // a dialog (snapshot, help) owns the keyboard while it's open
-      if (document.querySelector(".modal-backdrop")) return;
+      if (document.querySelector(".modal-backdrop, .sv-area-pick")) return;
       if (characterKeyBlocked(e)) return;
       const a = keyAction(e, { cursor: !!useAnnUi.getState().kbCursor && focusOnSlide(e.target) });
       if (!a) return;

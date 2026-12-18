@@ -14,7 +14,7 @@
  *    first point) to close; ⌫ removes the last point.
  *  - circle (C): drag out the radius from the centre.  - rectangle (B): drag corner to corner.
  * Handles of the selected shape can be dragged in every tool. Keys: ⌫/Delete deletes the selection,
- * ↵ renames, Esc cancels a drawing (then clears the selection, then keys.ts returns to Pan).
+ * ↵ renames, Esc cancels a drawing (then returns to Pan, then clears the selection).
  * All geometry is stored in nm; the screen conversions come from the viewer context, so rotation just works.
  *
  * Keyboard operation (a11y, WCAG 2.1.1): everything above works without a mouse too.
@@ -28,7 +28,7 @@
  *    F2 renames; ⇧F10 or the Menu key opens the menu of the selection, or the slide menu at the cursor
  *    (or the view centre): rename, style, colour, delete, add pin / flag, shapes, zoom, rotate.
  *  - The slide (OSD's canvas) is in the tab order with a focus ring drawn here; Tab always leaves it and
- *    Esc steps back (drawing → selection → tool → cursor off). Mouse input is unchanged.
+ *    Esc steps back (drawing → tool → selection → cursor off). Mouse input is unchanged.
  */
 import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
 import type OpenSeadragon from "openseadragon";
@@ -665,7 +665,7 @@ export function AnnotationLayer() {
     const onKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented || typing(e.target) || useStore.getState().ui.menu) return;
       // a dialog owns the keyboard while it's open
-      if (document.querySelector(".modal-backdrop")) return;
+      if (document.querySelector(".modal-backdrop, .sv-area-pick")) return;
       if (characterKeyBlocked(e)) return; // a11y(audit): WCAG 2.1.4, Preferences ▸ Accessibility
       if (isTilted(useStore.getState().view)) return; // no annotation keys on a tipped slide
       const s = useStore.getState();
@@ -701,12 +701,15 @@ export function AnnotationLayer() {
       const kb = !!useAnnUi.getState().kbCursor;
       if (e.key === "Escape") {
         if (cancelGesture()) return consume();
-        if (s.annotations.selection.length) {
-          s.select([]);
+        // a drawing tool stops before the selection clears: after placing a pin, the new pin is
+        // selected, and Esc should still end the Pin tool straight away
+        if (s.annotations.tool !== "pan") {
+          oneShot.current = false;
+          s.setTool("pan");
           return consume();
         }
-        if (oneShot.current && s.annotations.tool !== "pan") {
-          endOneShot();
+        if (s.annotations.selection.length) {
+          s.select([]);
           return consume();
         }
         // last step: the keyboard cursor goes off (keys.ts first takes the tool back to Pan)

@@ -204,9 +204,16 @@ function tauriMock({ tileBase }) {
           window.__SV_A11Y_AUDIT__.saved.push(args.path);
           return null;
         case "write_bytes":
-        case "save_png":
+        case "save_png": {
           window.__SV_A11Y_AUDIT__.saved.push(cmd);
+          // a PNG's size is in its IHDR chunk (bytes 16–23, big-endian)
+          const b = args instanceof Uint8Array ? args : null;
+          if (cmd === "save_png" && b && b.length > 24) {
+            const v = new DataView(b.buffer, b.byteOffset);
+            window.__SV_A11Y_AUDIT__.png = [v.getUint32(16), v.getUint32(20)];
+          }
           return null;
+        }
         case "path_exists":
           return true;
         case "list_files":
@@ -430,6 +437,50 @@ async function axeScreens(ctx, page) {
       await page.evaluate(async () => (await window.__svMod("/src/lib/retention.ts")).useExpiry.setState({ pending: null }));
       await sleep(200);
     }
+
+    // a drawing tool's card (which tool, how to stop), the shortcut legend, and choosing a snapshot area
+    await page.locator(".openseadragon-canvas").focus();
+    await page.keyboard.press("p");
+    await page.waitForSelector(".sv-toolhint");
+    await audit(page, "drawing tool card");
+    await shot(page, "tool-card");
+    await page.keyboard.press("p");
+    await sleep(100);
+    check((await page.locator(".sv-toolhint").count()) === 0, "the tool's key again stops it (the card goes)");
+    await page.keyboard.press("Shift+?");
+    await page.waitForSelector(".sv-keys");
+    await sleep(200);
+    await audit(page, "keyboard shortcut legend");
+    await shot(page, "shortcut-legend");
+    await page.keyboard.press("Escape");
+    await sleep(150);
+    check((await page.locator(".sv-keys").count()) === 0, "Esc closes the shortcut legend");
+    await page.locator(".openseadragon-canvas").focus();
+    await page.keyboard.press("Shift+A");
+    await page.waitForSelector(".sv-area-pick");
+    {
+      const vb = await page.locator(".openseadragon-canvas").boundingBox();
+      await page.mouse.move(vb.x + vb.width * 0.3, vb.y + vb.height * 0.3);
+      await page.mouse.down();
+      await page.mouse.move(vb.x + vb.width * 0.55, vb.y + vb.height * 0.6, { steps: 5 });
+      await audit(page, "choosing a snapshot area");
+      await shot(page, "snapshot-area-pick");
+      await page.mouse.up();
+    }
+    await page.waitForSelector(".sv-snapshot");
+    await sleep(200);
+    check((await page.locator(".sv-snapshot h2").textContent()) === "Save area as PNG", "dragging an area opens the snapshot dialog for that area");
+    await audit(page, "snapshot dialog, area");
+    await shot(page, "snapshot-area-dialog");
+    {
+      // the saved picture is the area at the chosen resolution, not the whole view
+      const want = await page.evaluate(() => document.querySelector(".sv-snapshot .size")?.textContent?.replace(/\s+/g, " ").trim());
+      await page.locator(".sv-snapshot .btn.light").click();
+      await page.waitForFunction(() => !document.querySelector(".sv-snapshot"), null, { timeout: 15000 }).catch(() => {});
+      const got = await page.evaluate(() => window.__SV_A11Y_AUDIT__.png);
+      check(!!got && `${got[0]} × ${got[1]} px` === want, "the area snapshot is saved at the area's size", `dialog said ${want}, saved ${got}`);
+    }
+    await sleep(150);
 
     // right-click menu and a submenu
     const box = await page.locator(".openseadragon-canvas").boundingBox();

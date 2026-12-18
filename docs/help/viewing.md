@@ -31,9 +31,9 @@ The tool bar is off by default: right-click the slide instead (see [Pins and sha
 | Undo / Redo | **⌘Z** / **⌘⇧Z** | Undo or redo the last annotation change. |
 | Rotate | **,** / **.** | Turn the view 90° left or right. |
 | Zoom | **−** / **0** / **+** | Zoom out, fit the whole slide, zoom in. |
-| Camera | **⇧S** | Save the view as a PNG (see [Snapshot](#snapshot)). |
+| Camera | **⇧S** | Save the view as a PNG (see [Snapshot](#snapshot)). Shift-click (or **⇧A**) to save an area. |
 
-**Esc** cancels a drawing, then clears the selection, then returns to Pan. **Delete** removes the selected annotations. See [Pins and shapes](annotating.md) for the drawing tools.
+**Esc** cancels a drawing, then returns to Pan, then clears the selection. **Delete** removes the selected annotations. See [Pins and shapes](annotating.md) for the drawing tools.
 
 ## The overview map
 
@@ -88,8 +88,13 @@ To save what you see as a picture (for notes or a report), press **⇧⌘S** or 
 - **Annotations**: draw your pins and shapes, with their titles, on the picture.
 - **Scale bar**: burn a scale bar into the bottom-left corner.
 - **Title**: a title in the top-left corner (the slide name by default), with the magnification.
+- **Area**: the whole view, or only part of it (see [Save an area](#save-an-area)).
 
 The picture uses your current [adjustments](adjustments-and-stains.md) and rotation. Choose where to save it in the dialog that follows.
+
+### Save an area
+
+To save only part of the view, press **⇧A**, right-click the slide and choose **Save area as PNG…**, or choose **Choose area…** in the snapshot dialog. Drag a box around the part you want; the snapshot dialog then opens for that area, with the same choices. **Choose again…** redraws the box, **Esc** cancels, and **↵** takes the whole view instead.
 
 ## Moving between slides
 
@@ -109,3 +114,5 @@ The picture uses your current [adjustments](adjustments-and-stains.md) and rotat
 | **Page Up** / **Page Down** | Focal plane up / down |
 | **T** / **⇧T** | Next / previous time point (time series) |
 | **⇧S** or **⇧⌘S** | Save a snapshot |
+| **⇧A** | Save a snapshot of an area |
+| **?** | All the keyboard shortcuts |

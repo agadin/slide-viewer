@@ -4,6 +4,7 @@
  * SHARED FILE: builders mount their features through their own components (see CONTRACTS.md);
  * append here only if unavoidable, in a clearly delimited block.
  */
+import { ShortcutsDialog } from "./components/ShortcutsDialog";
 import { useEffect, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { UpdateBanner } from "./components/UpdateBanner";
 import { HelpPanel } from "./components/HelpPanel";
@@ -135,6 +136,7 @@ export default function App() {
 
       <UpdateBanner />
       {ui.help !== null && <HelpPanel />}
+      <ShortcutsDialog />
       {ui.menu && <ContextMenu menu={ui.menu} />}
       {ui.toast && <div className={`sv-toast ${ui.toast.kind}`} role="status">{ui.toast.text}</div>}
       {ui.settingsOpen && prefsFallback && <SettingsDialog onClose={() => setUi({ settingsOpen: false })} />}

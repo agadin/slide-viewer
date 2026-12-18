@@ -11,6 +11,8 @@ export type MenuId =
   | "rescan_folder" // browser
   | "export_ndpa" // annotations
   | "snapshot" // viewer (Snapshot.tsx)
+  | "snapshot_area" // viewer (Snapshot.tsx): drag out an area, then the snapshot dialog (not in the native menu)
+  | "shortcuts" // App (ShortcutsDialog.tsx): the keyboard shortcut legend (not in the native menu)
   | "check_updates" // release (UpdateBanner.tsx)
   | "undo" // viewer (lib/keys.ts) → store.undo()
   | "redo"

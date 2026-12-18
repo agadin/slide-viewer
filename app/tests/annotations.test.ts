@@ -10,8 +10,10 @@ import {
   defaultTitle,
   deleteAnnotations,
   duplicateTitles,
+  handlesOf,
   hitTest,
   makeAnnotation,
+  MAX_FREEHAND_HANDLES,
   measureText,
   moveBy,
   rectFrom,
@@ -435,6 +437,14 @@ test("annotations: hit testing (screen space)", () => {
   eq(hitTest(coords, list, { x: 100, y: 100 }, { hidden: [pin.id] }), null, "hidden ones aren't hit");
   eq(hitTest(coords, list, { x: 900, y: 900 }), null, "miss");
   near(withVertex(box, 0, { x: 1.4, y: 2.6 }).points[0].y, 3, 0, "vertex rounding");
+  // freehand: a click-by-click outline keeps its squares; one drawn by dragging (many points) has none
+  const ring = (n: number) => Array.from({ length: n }, (_, i) => ({ x: 50000 + 20000 * Math.cos((2 * Math.PI * i) / n), y: 50000 + 20000 * Math.sin((2 * Math.PI * i) / n) }));
+  const few = makeAnnotation("freehand", ring(6), { color: "#00ff00", items: [] });
+  const many = makeAnnotation("freehand", ring(MAX_FREEHAND_HANDLES + 1), { color: "#00ff00", items: [] });
+  eq(handlesOf(coords, few).length, 6, "click-by-click outline: a square per point");
+  eq(handlesOf(coords, many).length, 0, "dragged outline: no squares");
+  const onPoint = coords.nmToScreen(many.points[0]);
+  eq(hitTest(coords, [many], onPoint, { selection: [many.id] })?.part, "edge", "dragged outline: grabbing a point moves the outline instead of reshaping it");
 });
 
 test("autosave: where to read and write", () => {
