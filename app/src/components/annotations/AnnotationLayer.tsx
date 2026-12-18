@@ -44,6 +44,7 @@ import { announce, describeAnnotation } from "../../lib/announce";
 import {
   addAnnotation,
   boundsNm,
+  canvasLuma,
   deleteAnnotations,
   editable,
   hitTest,
@@ -109,6 +110,7 @@ export function AnnotationLayer() {
   const jump = useAnnUi((s) => s.jump);
   const showTitles = useSettings((s) => s.s.annotations.showTitles);
   const pinEdge = useSettings((s) => s.s.annotations.pinEdge);
+  const pinEdgeColor = useSettings((s) => s.s.annotations.pinEdgeColor);
 
   const newItem = useCallback(
     (kind: Annotation["kind"], points: PtNm[], extra: { radiusNm?: number; closed?: boolean; color?: string; pinStyle?: PinStyle } = {}) => {
@@ -163,7 +165,11 @@ export function AnnotationLayer() {
     const sel = new Set(st.annotations.selection);
     if ((g?.mode === "draw" || g?.mode === "kbdraw") && g.a) sel.add(g.a.id);
     const calibrated = st.slide.info?.calibrated ?? true;
+    // the adaptive pin edge reads the slide from OSD's own (2D) canvas
+    const osd = (viewer as unknown as { drawer?: { canvas?: unknown } }).drawer?.canvas;
+    const osdCtx = osd instanceof HTMLCanvasElement && osd.clientWidth ? osd.getContext("2d") : null;
     paintAnnotations(ctx, coords, list, {
+      bgLuma: osdCtx ? canvasLuma(osdCtx, (osd as HTMLCanvasElement).width / (osd as HTMLCanvasElement).clientWidth) : undefined,
       selection: sel,
       showTitles: useSettings.getState().s.annotations.showTitles,
       scale: dpr,
@@ -231,7 +237,7 @@ export function AnnotationLayer() {
 
   useViewerFrame(draw);
   const a11yLook = useSettings((s) => s.s.a11y); // a11y(visual): repaint when Preferences ▸ Accessibility changes
-  useEffect(draw, [draw, items, selection, hidden, revealed, showLinkOnly, showTitles, pinEdge, editingId, tool, a11yLook]);
+  useEffect(draw, [draw, items, selection, hidden, revealed, showLinkOnly, showTitles, pinEdge, pinEdgeColor, editingId, tool, a11yLook]);
 
   // ---------------------------------------------------------------- helpers
   const cancelGesture = useCallback(() => {

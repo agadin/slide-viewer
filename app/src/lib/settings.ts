@@ -62,13 +62,17 @@ export interface AnnotationSettings {
   linkColor: string;
   /** width (px) of the white outline round pin and flag icons, so they show on dark structures; 0 = none */
   pinEdge: number;
+  /** colour of that outline: white, black, or "auto" (black on pale parts of the slide, white on dark ones) */
+  pinEdgeColor: PinEdgeColor;
 }
+export type PinEdgeColor = "white" | "black" | "auto";
 const annotationDefaults: AnnotationSettings = {
   defaultColor: "#00ff00",
   showTitles: true,
   autosaveMs: 1000,
   linkColor: "#6cb8ff",
   pinEdge: 1.5,
+  pinEdgeColor: "auto",
 };
 /** the choices for pinEdge in Preferences ▸ Pins & shapes */
 export const PIN_EDGES: [string, string][] = [
@@ -76,6 +80,12 @@ export const PIN_EDGES: [string, string][] = [
   ["1.5", "Thin"],
   ["3", "Medium"],
   ["5", "Thick"],
+];
+/** the choices for pinEdgeColor */
+export const PIN_EDGE_COLORS: [PinEdgeColor, string][] = [
+  ["auto", "Adaptive"],
+  ["white", "White"],
+  ["black", "Black"],
 ];
 // ================================================================ end annotations
 

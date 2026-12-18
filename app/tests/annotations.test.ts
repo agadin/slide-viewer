@@ -10,8 +10,12 @@ import {
   defaultTitle,
   deleteAnnotations,
   duplicateTitles,
+  edgeColor,
+  EDGE_BLACK,
+  EDGE_WHITE,
   handlesOf,
   hitTest,
+  meanLuma,
   makeAnnotation,
   MAX_FREEHAND_HANDLES,
   measureText,
@@ -445,6 +449,18 @@ test("annotations: hit testing (screen space)", () => {
   eq(handlesOf(coords, many).length, 0, "dragged outline: no squares");
   const onPoint = coords.nmToScreen(many.points[0]);
   eq(hitTest(coords, [many], onPoint, { selection: [many.id] })?.part, "edge", "dragged outline: grabbing a point moves the outline instead of reshaping it");
+});
+
+test("annotations: adaptive pin edge", () => {
+  const px = (r: number, g: number, b: number, a = 255) => [r, g, b, a];
+  near(meanLuma([...px(255, 255, 255), ...px(0, 0, 0)])!, 0.5, 1e-9, "mean of white and black");
+  near(meanLuma([...px(255, 255, 255), ...px(0, 0, 0, 0)])!, 1, 1e-9, "transparent pixels (off the slide) are ignored");
+  eq(meanLuma([...px(9, 9, 9, 0)]), null, "nothing readable → null");
+  eq(edgeColor("auto", 0.9), EDGE_BLACK, "adaptive: black on a pale background");
+  eq(edgeColor("auto", 0.2), EDGE_WHITE, "adaptive: white on a dark background");
+  eq(edgeColor("auto", null), EDGE_WHITE, "adaptive, unreadable: white");
+  eq(edgeColor("white", 0.95), EDGE_WHITE, "white stays white");
+  eq(edgeColor("black", 0.05), EDGE_BLACK, "black stays black");
 });
 
 test("autosave: where to read and write", () => {

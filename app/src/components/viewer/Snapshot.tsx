@@ -22,7 +22,7 @@ import { useMenuEvent } from "../../lib/menu";
 import { basename, dirname, joinPath, platform, pickSavePath, savePng, slideRegion, withExt } from "../../lib/backend";
 import { applyFiltersToCanvas } from "../../lib/filters/pipeline";
 import { downloadBytes } from "../../lib/download";
-import { paintAnnotations } from "../../lib/annotations";
+import { canvasLuma, paintAnnotations } from "../../lib/annotations";
 import type { ViewerCoords } from "../../lib/viewerContext";
 import { planeKey, type SlideInfo } from "../../lib/types";
 import type OpenSeadragon from "openseadragon";
@@ -144,6 +144,8 @@ export async function renderSnapshot(
     paintAnnotations(ctx, coords, st.annotations.items, {
       selection: new Set(),
       showTitles: useSettings.getState().s.annotations.showTitles,
+      // the adaptive pin edge reads this picture (slide already drawn, filters applied)
+      bgLuma: canvasLuma(ctx, s, ox, oy),
       // no `scale`: the transform above already maps CSS px to output px (paintAnnotations would scale again)
     });
     ctx.restore();

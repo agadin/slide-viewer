@@ -1,7 +1,7 @@
 /**
  * Preferences ▸ Pins & shapes (settings.annotations). Owner: annotations (CONTRACTS.md).
  */
-import { PIN_EDGES, useSettings } from "../../lib/settings";
+import { PIN_EDGE_COLORS, PIN_EDGES, useSettings } from "../../lib/settings";
 import { PIN_COLORS } from "../../lib/ndpa";
 import { Check, PrefGroup, PrefRow, Seg } from "../prefsUi";
 import "./annotations.css";
@@ -42,12 +42,15 @@ export function AnnotationPrefs() {
             ))}
           </div>
         </PrefRow>
-        <PrefRow label="White edge" help="A white outline round pins and flags, so they show on dark structures. Thicker is easier to see, thinner covers less of the slide.">
+        <PrefRow label="Pin edge" help="An outline round pins and flags, so they stand out from the slide. Thicker is easier to see, thinner covers less of the slide.">
           <Seg
             value={String(a.pinEdge)}
             options={PIN_EDGES.some(([v]) => v === String(a.pinEdge)) ? PIN_EDGES : [...PIN_EDGES, [String(a.pinEdge), `${a.pinEdge} px`]]}
             onChange={(v) => set({ pinEdge: Number(v) })}
           />
+        </PrefRow>
+        <PrefRow label="Edge colour" help="Adaptive picks black on pale parts of the slide and white on dark ones, for each pin.">
+          <Seg value={a.pinEdgeColor ?? "auto"} options={PIN_EDGE_COLORS} onChange={(v) => set({ pinEdgeColor: v as typeof a.pinEdgeColor })} />
         </PrefRow>
         <PrefRow label="Titles">
           <Check checked={a.showTitles} onChange={(v) => set({ showTitles: v })}>

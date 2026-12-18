@@ -381,6 +381,8 @@ export interface PaintOptions {
   calibrated?: boolean;
   /** an annotation whose title is being edited inline (its label isn't drawn) */
   editingId?: string | null;
+  /** reads the slide's brightness under a pin, for the adaptive pin edge (none: the edge is white) */
+  bgLuma?: LumaAt;
 }
 
 const INK = "rgba(18,18,18,0.9)";
@@ -413,17 +415,65 @@ function drawNeedle(ctx: CanvasRenderingContext2D, x0: number, y0: number, x1: n
   ctx.restore();
 }
 
+export const EDGE_WHITE = "rgba(255,255,255,0.95)";
+export const EDGE_BLACK = "rgba(0,0,0,0.9)";
+/** Adaptive edge: above this mean luminance (0–1) under the icon the slide counts as pale, and the edge is black */
+export const PALE_LUMA = 0.6;
+
+/**
+ * Mean luminance (0–1) of the slide under a screen box (CSS px), for the adaptive pin edge; null when it
+ * can't be read. `read` gives the box's pixels from wherever the slide is drawn (the viewer's canvas, or a
+ * snapshot's own picture).
+ */
+export type LumaAt = (x0: number, y0: number, x1: number, y1: number) => number | null;
+
+/** a LumaAt over a 2D canvas whose pixels are (CSS px − origin) × k */
+export function canvasLuma(src: CanvasRenderingContext2D, k: number, ox = 0, oy = 0): LumaAt {
+  let broken = false;
+  return (x0, y0, x1, y1) => {
+    if (broken) return null;
+    const W = src.canvas.width, H = src.canvas.height;
+    const px0 = Math.max(0, Math.floor((x0 - ox) * k)), py0 = Math.max(0, Math.floor((y0 - oy) * k));
+    const px1 = Math.min(W, Math.ceil((x1 - ox) * k)), py1 = Math.min(H, Math.ceil((y1 - oy) * k));
+    if (px1 <= px0 || py1 <= py0) return null;
+    try {
+      return meanLuma(src.getImageData(px0, py0, px1 - px0, py1 - py0).data);
+    } catch {
+      broken = true; // a canvas we may not read: fall back to the white edge
+      return null;
+    }
+  };
+}
+
+/** mean relative luminance (0–1) of RGBA pixels, ignoring transparent ones (off the slide); null if none */
+export function meanLuma(d: ArrayLike<number>): number | null {
+  let sum = 0, n = 0;
+  for (let i = 0; i < d.length; i += 4) {
+    if (d[i + 3] < 128) continue;
+    sum += 0.2126 * d[i] + 0.7152 * d[i + 1] + 0.0722 * d[i + 2];
+    n++;
+  }
+  return n ? sum / n / 255 : null;
+}
+
+/** the outline colour for a pin's edge setting and the luminance under it (null: unknown) */
+export function edgeColor(mode: string | undefined, luma: number | null): string {
+  if (mode === "black") return EDGE_BLACK;
+  if (mode === "white") return EDGE_WHITE;
+  return luma !== null && luma > PALE_LUMA ? EDGE_BLACK : EDGE_WHITE;
+}
+
 /**
  * The white outline round a pin or flag icon (Preferences ▸ Pins & shapes ▸ White edge): each part's
  * outline stroked wide in white underneath it, so the icon stands off dark structures. `edge` = px of white.
  */
-function whiteEdge(ctx: CanvasRenderingContext2D, edge: number, paths: (() => void)[]) {
+function whiteEdge(ctx: CanvasRenderingContext2D, edge: number, paths: (() => void)[], color = EDGE_WHITE) {
   if (!(edge > 0)) return;
   ctx.save();
   ctx.lineJoin = "round";
   ctx.lineCap = "round";
-  ctx.lineWidth = 2 + 2 * edge; // the dark edge is 1 px each side; the white goes beyond it
-  ctx.strokeStyle = "rgba(255,255,255,0.95)";
+  ctx.lineWidth = 2 + 2 * edge; // the dark edge is 1 px each side; the outline goes beyond it
+  ctx.strokeStyle = color;
   for (const p of paths) {
     p();
     ctx.stroke();
@@ -432,7 +482,7 @@ function whiteEdge(ctx: CanvasRenderingContext2D, edge: number, paths: (() => vo
 }
 
 /** NDP.view-style flag: pole foot at (x, y), the flag waving off the top of the pole */
-export function drawFlag(ctx: CanvasRenderingContext2D, x: number, y: number, color: string, size = PIN_SIZE, selected = false, edge = 0) {
+export function drawFlag(ctx: CanvasRenderingContext2D, x: number, y: number, color: string, size = PIN_SIZE, selected = false, edge = 0, edgeCol = EDGE_WHITE) {
   const top = y - size * 1.05;
   const w = size * 0.62, h = size * 0.42;
   const poleW = Math.max(3, size * 0.2);
@@ -454,7 +504,7 @@ export function drawFlag(ctx: CanvasRenderingContext2D, x: number, y: number, co
     ctx.strokeStyle = SEL;
     ctx.stroke();
   }
-  whiteEdge(ctx, edge, [() => needlePath(ctx, x, y, x, top + h * 0.5, poleW), cloth]);
+  whiteEdge(ctx, edge, [() => needlePath(ctx, x, y, x, top + h * 0.5, poleW), cloth], edgeCol);
   // pole: sharp at the foot (the point that counts), wider at the top
   drawNeedle(ctx, x, y, x, top + h * 0.5, poleW);
   // cloth, with a slight wave
@@ -468,13 +518,23 @@ export function drawFlag(ctx: CanvasRenderingContext2D, x: number, y: number, co
 }
 
 /** a pin in its NDP.view icon style */
-export function drawPinStyled(ctx: CanvasRenderingContext2D, style: PinStyle | undefined, x: number, y: number, color: string, size = PIN_SIZE, selected = false, edge = 0) {
-  if (style === "flag") drawFlag(ctx, x, y, color, size, selected, edge);
-  else drawPin(ctx, x, y, color, size, selected, edge);
+export function drawPinStyled(
+  ctx: CanvasRenderingContext2D,
+  style: PinStyle | undefined,
+  x: number,
+  y: number,
+  color: string,
+  size = PIN_SIZE,
+  selected = false,
+  edge = 0,
+  edgeCol = EDGE_WHITE,
+) {
+  if (style === "flag") drawFlag(ctx, x, y, color, size, selected, edge, edgeCol);
+  else drawPin(ctx, x, y, color, size, selected, edge, edgeCol);
 }
 
 /** NDP.view-style push-pin, needle tip at (x, y) */
-export function drawPin(ctx: CanvasRenderingContext2D, x: number, y: number, color: string, size = PIN_SIZE, selected = false, edge = 0) {
+export function drawPin(ctx: CanvasRenderingContext2D, x: number, y: number, color: string, size = PIN_SIZE, selected = false, edge = 0, edgeCol = EDGE_WHITE) {
   const { x: hx, y: hy } = pinHead({ x, y }, size);
   const r = size * 0.34;
   const needleW = Math.max(3, size * 0.22);
@@ -486,7 +546,7 @@ export function drawPin(ctx: CanvasRenderingContext2D, x: number, y: number, col
       ctx.beginPath();
       ctx.arc(hx, hy, r, 0, Math.PI * 2);
     },
-  ]);
+  ], edgeCol);
   // needle: sharp at the point (the point that counts), widening into the head
   drawNeedle(ctx, x, y, hx - r * 0.3, hy + r * 0.3, needleW);
   if (selected) {
@@ -608,7 +668,9 @@ export function paintAnnotations(ctx: CanvasRenderingContext2D, coords: ViewerCo
   const pxPerNm = coords.screenPxPerNm();
   const ax = annotationStyle(); // a11y(visual)
   const ps = PIN_SIZE * ax.pinScale;
-  const edge = Number(useSettings.getState().s.annotations.pinEdge ?? 1.5); // Preferences ▸ Pins & shapes ▸ White edge
+  // Preferences ▸ Pins & shapes ▸ Pin edge: its width, and white / black / adaptive
+  const edge = Number(useSettings.getState().s.annotations.pinEdge ?? 1.5);
+  const edgeMode = useSettings.getState().s.annotations.pinEdgeColor ?? "auto";
   ctx.save();
   ctx.scale(scale, scale);
   ctx.lineJoin = "round";
@@ -621,7 +683,13 @@ export function paintAnnotations(ctx: CanvasRenderingContext2D, coords: ViewerCo
     const color = a.color || "#00ff00";
     if (a.kind === "pin") {
       if (ax.halo) drawPinHalo(ctx, a.pinStyle, s[0].x, s[0].y, ps);
-      drawPinStyled(ctx, a.pinStyle, s[0].x, s[0].y, color, ps, selected, edge);
+      let edgeCol = edgeColor(edgeMode, null);
+      if (edge > 0 && edgeMode === "auto" && opts.bgLuma) {
+        // the box the icon covers: from its point up and to the right
+        const tip = s[0];
+        edgeCol = edgeColor("auto", opts.bgLuma(tip.x - ps * 0.1, tip.y - ps * 1.1, tip.x + ps * 0.9, tip.y + ps * 0.1));
+      }
+      drawPinStyled(ctx, a.pinStyle, s[0].x, s[0].y, color, ps, selected, edge, edgeCol);
     } else if (a.kind === "circle") {
       ctx.beginPath();
       ctx.arc(s[0].x, s[0].y, Math.max(0.5, (a.radiusNm ?? 0) * pxPerNm), 0, Math.PI * 2);

@@ -20,7 +20,7 @@ Annotations are pins and shapes you place on a slide, each with a title you choo
 
 Right-click a pin or shape for its own menu: **Rename**, **Style ▸** (pin or flag), **Colour ▸** and **Delete**.
 
-Pins and flags are the two pin icons NDP.view2 uses, and both open there unchanged. Their needle (or pole) narrows to a sharp point, and a white edge runs round the whole icon, so you can see exactly where it points even on a dark structure. Make the edge thicker or thinner, or turn it off, in **Preferences ▸ Pins & shapes ▸ White edge**.
+Pins and flags are the two pin icons NDP.view2 uses, and both open there unchanged. Their needle (or pole) narrows to a sharp point, and an edge runs round the whole icon, so you can see exactly where it points on any stain. In **Preferences ▸ Pins & shapes**, **Pin edge** makes the edge thinner or thicker (or turns it off), and **Edge colour** sets it to white, black or **Adaptive** (the default): black where the slide is pale, white where it's dark, chosen for each pin.
 
 ## The tools
 
