@@ -170,7 +170,7 @@ export function Toolbar() {
           <IconPlus />
         </button>
         <div className="vsep" />
-        <button className="tbtn" onClick={() => fireMenu("snapshot")} title="Save the view as a PNG (⇧S)" aria-label="Save the view as a PNG" aria-keyshortcuts="Shift+S">
+        <button className="tbtn" onClick={(e) => fireMenu(e.shiftKey ? "snapshot_area" : "snapshot")} title="Save the view as a PNG (⇧S) · Shift-click: an area (⇧A)" aria-label="Save the view as a PNG" aria-keyshortcuts="Shift+S">
           <IconCamera />
         </button>
       </div>

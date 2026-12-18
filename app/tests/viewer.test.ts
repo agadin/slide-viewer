@@ -17,9 +17,10 @@ import {
   snapRotate,
   snapshotName,
   snapshotRegion,
+  dragRect,
 } from "../src/components/viewer/viewMath";
 import { makeCoords, type CoordsViewport } from "../src/components/viewer/makeCoords";
-import { keyAction, deleteSelection, stepPlane, rotateStep, rotateBy } from "../src/lib/keys";
+import { keyAction, runKeyAction, deleteSelection, stepPlane, rotateStep, rotateBy } from "../src/lib/keys";
 import { useStore } from "../src/lib/store";
 import { imageToNm } from "../src/lib/coords";
 import type { Annotation, SlideInfo } from "../src/lib/types";
@@ -217,9 +218,29 @@ test("viewer: key mapping", () => {
   eq(keyAction({ key: "ArrowUp", shiftKey: true }), { kind: "pan", fx: 0, fy: -0.25 }, "⇧↑ pans");
   eq(keyAction({ key: "PageUp" }), { kind: "plane", dir: 1 }, "PageUp plane");
   eq(keyAction({ key: "S", shiftKey: true }), { kind: "snapshot" }, "⇧S snapshot");
+  eq(keyAction({ key: "A", shiftKey: true }), { kind: "snapshotArea" }, "⇧A snapshot of an area");
+  eq(keyAction({ key: "?", shiftKey: true }), { kind: "shortcuts" }, "? shortcut legend");
+  eq(keyAction({ key: "?" }), { kind: "shortcuts" }, "? without Shift (some layouts)");
   eq(keyAction({ key: "p", metaKey: true }), null, "⌘P is not a tool");
   eq(keyAction({ key: "p", altKey: true }), null, "⌥P is not a tool");
   eq(keyAction({ key: "q" }), null, "unbound key");
+});
+
+test("viewer: a tool's key again stops it; snapshot areas", () => {
+  const st = () => useStore.getState();
+  st().setTool("pan");
+  runKeyAction({ kind: "tool", tool: "pin" });
+  eq(st().annotations.tool, "pin", "P: pin tool");
+  runKeyAction({ kind: "tool", tool: "pin" });
+  eq(st().annotations.tool, "pan", "P again: back to Pan");
+  runKeyAction({ kind: "tool", tool: "freehand" });
+  runKeyAction({ kind: "tool", tool: "circle" });
+  eq(st().annotations.tool, "circle", "another tool's key switches tools");
+  runKeyAction({ kind: "tool", tool: "pan" });
+  runKeyAction({ kind: "tool", tool: "pan" });
+  eq(st().annotations.tool, "pan", "V twice stays on Pan");
+  eq(dragRect({ x: 50, y: 40 }, { x: 10, y: 90 }, 800, 600), { x: 10, y: 40, width: 40, height: 50 }, "a box dragged up-left is normalised");
+  eq(dragRect({ x: -20, y: 500 }, { x: 900, y: 700 }, 800, 600), { x: 0, y: 500, width: 800, height: 100 }, "kept inside the view");
 });
 
 test("viewer: store actions (delete, planes, rotation)", () => {

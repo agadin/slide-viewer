@@ -6,7 +6,7 @@
  *  - autosave settings.annotations.autosaveMs after the last change (annotations.save === "dirty"), atomic
  *    with a .bak (writeText(path, xml, true)); a failed write next to the slide falls back to app data;
  *  - registers a flusher so slide switches, quit and updates never lose edits;
- *  - "Export .ndpa…" (menu export_ndpa) writes a copy wherever the user picks (downloads it in the web build);
+ *  - "Export .ndpa" (menu export_ndpa) writes a copy wherever the user picks (downloads it in the web build);
  *  - "Import .ndpa…" (web build, platform.can.importNdpa) replaces the slide's annotations with an uploaded file.
  * A file that can't be parsed is never overwritten: the panel says so, and Export still works.
  */
@@ -23,7 +23,7 @@ import type { Annotation, AnnotationPaths } from "./types";
 /** largest .ndpa we read (real ones are a few KB; freehand outlines can be bigger) */
 const MAX_NDPA_BYTES = 32 * 1024 * 1024;
 
-const READ_ONLY_NOTICE = "The slide's folder is read-only, so annotations are saved in the app's data folder. Use Export .ndpa… to put a copy elsewhere.";
+const READ_ONLY_NOTICE = "The slide's folder is read-only, so annotations are saved in the app's data folder. Use Export .ndpa to put a copy elsewhere.";
 
 /** which file to read and which to write, given what exists (pure; tested) */
 export function choosePaths(p: AnnotationPaths): { read: string | null; write: string; fallback: boolean } {
@@ -60,7 +60,7 @@ export async function loadAnnotationFile(slidePath: string) {
       items = r.items;
     } catch (e) {
       blocked = true;
-      useAnnUi.setState({ loadError: `Couldn't read ${backend.basename(read)} (${e instanceof Error ? e.message : e}). It won't be overwritten; new annotations can be saved with Export .ndpa….` });
+      useAnnUi.setState({ loadError: `Couldn't read ${backend.basename(read)} (${e instanceof Error ? e.message : e}). It won't be overwritten; new annotations can be saved with Export .ndpa.` });
     }
   }
   if (useStore.getState().slide.path !== slidePath) return; // another slide was opened meanwhile
@@ -124,7 +124,7 @@ export async function saveNow(): Promise<void> {
   }
 }
 
-/** "Export .ndpa…": write the current annotations to a file the user picks (a download where the host has no files) */
+/** "Export .ndpa": write the current annotations to a file the user picks (a download where the host has no files) */
 export async function exportNdpa(): Promise<void> {
   const st = useStore.getState();
   if (!st.slide.path) return;

@@ -3,7 +3,7 @@
  * Click a row to select it and show it on the slide; double-click (or ✎) renames; the swatch recolours;
  * the eye hides it from view (not saved); × deletes. The selected row also edits its notes (NDP.view's
  * "details"). A soft warning appears when two annotations share a title (exam answers should be unique).
- * The footer shows the save state, where the file is, and "Export .ndpa…".
+ * The footer shows the save state, where the file is, and "Export .ndpa".
  * Link-only annotations (shown only from a Description link) are left out unless revealed or "N link-only" is on.
  */
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -177,7 +177,7 @@ export function AnnotationPanel() {
           onClick={() => fireMenu("export_ndpa")}
           title={platform.can.saveToDisk ? "Save a copy of this slide's annotations (.ndpa) somewhere else" : "Download this slide's annotations as an .ndpa file (opens in NDP.view2)"}
         >
-          <IconExport /> {platform.can.saveToDisk ? "Export .ndpa…" : "Download .ndpa"}
+          <IconExport /> {platform.can.saveToDisk ? "Export .ndpa" : "Download .ndpa"}
         </button>
         {platform.can.importNdpa && (
           <>

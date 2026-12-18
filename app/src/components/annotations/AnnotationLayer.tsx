@@ -14,7 +14,7 @@
  *    first point) to close; ⌫ removes the last point.
  *  - circle (C): drag out the radius from the centre.  - rectangle (B): drag corner to corner.
  * Handles of the selected shape can be dragged in every tool. Keys: ⌫/Delete deletes the selection,
- * ↵ renames, Esc cancels a drawing (then clears the selection, then keys.ts returns to Pan).
+ * ↵ renames, Esc cancels a drawing (then returns to Pan, then clears the selection).
  * All geometry is stored in nm; the screen conversions come from the viewer context, so rotation just works.
  *
  * Keyboard operation (a11y, WCAG 2.1.1): everything above works without a mouse too.
@@ -28,12 +28,13 @@
  *    F2 renames; ⇧F10 or the Menu key opens the menu of the selection, or the slide menu at the cursor
  *    (or the view centre): rename, style, colour, delete, add pin / flag, shapes, zoom, rotate.
  *  - The slide (OSD's canvas) is in the tab order with a focus ring drawn here; Tab always leaves it and
- *    Esc steps back (drawing → selection → tool → cursor off). Mouse input is unchanged.
+ *    Esc steps back (drawing → tool → selection → cursor off). Mouse input is unchanged.
  */
 import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
 import type OpenSeadragon from "openseadragon";
 import { useViewer, useViewerFrame } from "../../lib/viewerContext";
 import { isTilted, useStore } from "../../lib/store";
+import { annotationStyle } from "../../lib/a11y";
 import { zoomItems } from "./viewerMenu";
 import { useSettings } from "../../lib/settings";
 import type { Pt } from "../../lib/coords";
@@ -44,6 +45,7 @@ import { announce, describeAnnotation } from "../../lib/announce";
 import {
   addAnnotation,
   boundsNm,
+  canvasLuma,
   deleteAnnotations,
   editable,
   hitTest,
@@ -58,7 +60,8 @@ import {
   useAnnUi,
   withVertex,
   drawLabel,
-  pinHead,
+  markerFor,
+  markerGeom,
   PIN_SIZE,
   type Hit,
   anchorOf,
@@ -108,6 +111,10 @@ export function AnnotationLayer() {
   const showLinkOnly = useAnnUi((s) => s.showLinkOnly);
   const jump = useAnnUi((s) => s.jump);
   const showTitles = useSettings((s) => s.s.annotations.showTitles);
+  const pinEdge = useSettings((s) => s.s.annotations.pinEdge);
+  const pinEdgeColor = useSettings((s) => s.s.annotations.pinEdgeColor);
+  const pinLook = useSettings((s) => s.s.annotations.pinLook);
+  const flagLook = useSettings((s) => s.s.annotations.flagLook);
 
   const newItem = useCallback(
     (kind: Annotation["kind"], points: PtNm[], extra: { radiusNm?: number; closed?: boolean; color?: string; pinStyle?: PinStyle } = {}) => {
@@ -162,7 +169,11 @@ export function AnnotationLayer() {
     const sel = new Set(st.annotations.selection);
     if ((g?.mode === "draw" || g?.mode === "kbdraw") && g.a) sel.add(g.a.id);
     const calibrated = st.slide.info?.calibrated ?? true;
+    // the adaptive pin edge reads the slide from OSD's own (2D) canvas
+    const osd = (viewer as unknown as { drawer?: { canvas?: unknown } }).drawer?.canvas;
+    const osdCtx = osd instanceof HTMLCanvasElement && osd.clientWidth ? osd.getContext("2d") : null;
     paintAnnotations(ctx, coords, list, {
+      bgLuma: osdCtx ? canvasLuma(osdCtx, (osd as HTMLCanvasElement).width / (osd as HTMLCanvasElement).clientWidth) : undefined,
       selection: sel,
       showTitles: useSettings.getState().s.annotations.showTitles,
       scale: dpr,
@@ -222,15 +233,16 @@ export function AnnotationLayer() {
     const editing = st.annotations.items.find((a) => a.id === st.annotations.editingId);
     if (ed && editing) {
       const s = coords.nmToScreen(editing.points[0]);
-      const at = editing.kind === "pin" ? pinHead(s) : s;
-      ed.style.left = `${at.x + (editing.kind === "pin" ? PIN_SIZE * 0.45 : 8)}px`;
+      const g = editing.kind === "pin" ? markerGeom(markerFor(editing.pinStyle), s, PIN_SIZE * annotationStyle().pinScale) : null;
+      const at = g ? g.head : s;
+      ed.style.left = `${at.x + (g ? g.r + 4 : 8)}px`;
       ed.style.top = `${at.y - 13}px`;
     }
   }, [coords, viewer, newItem]);
 
   useViewerFrame(draw);
   const a11yLook = useSettings((s) => s.s.a11y); // a11y(visual): repaint when Preferences ▸ Accessibility changes
-  useEffect(draw, [draw, items, selection, hidden, revealed, showLinkOnly, showTitles, editingId, tool, a11yLook]);
+  useEffect(draw, [draw, items, selection, hidden, revealed, showLinkOnly, showTitles, pinEdge, pinEdgeColor, pinLook, flagLook, editingId, tool, a11yLook]);
 
   // ---------------------------------------------------------------- helpers
   const cancelGesture = useCallback(() => {
@@ -665,7 +677,7 @@ export function AnnotationLayer() {
     const onKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented || typing(e.target) || useStore.getState().ui.menu) return;
       // a dialog owns the keyboard while it's open
-      if (document.querySelector(".modal-backdrop")) return;
+      if (document.querySelector(".modal-backdrop, .sv-area-pick")) return;
       if (characterKeyBlocked(e)) return; // a11y(audit): WCAG 2.1.4, Preferences ▸ Accessibility
       if (isTilted(useStore.getState().view)) return; // no annotation keys on a tipped slide
       const s = useStore.getState();
@@ -701,12 +713,15 @@ export function AnnotationLayer() {
       const kb = !!useAnnUi.getState().kbCursor;
       if (e.key === "Escape") {
         if (cancelGesture()) return consume();
-        if (s.annotations.selection.length) {
-          s.select([]);
+        // a drawing tool stops before the selection clears: after placing a pin, the new pin is
+        // selected, and Esc should still end the Pin tool straight away
+        if (s.annotations.tool !== "pan") {
+          oneShot.current = false;
+          s.setTool("pan");
           return consume();
         }
-        if (oneShot.current && s.annotations.tool !== "pan") {
-          endOneShot();
+        if (s.annotations.selection.length) {
+          s.select([]);
           return consume();
         }
         // last step: the keyboard cursor goes off (keys.ts first takes the tool back to Pan)

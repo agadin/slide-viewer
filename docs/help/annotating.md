@@ -15,26 +15,31 @@ Annotations are pins and shapes you place on a slide, each with a title you choo
 - **Add pin here ▸** and **Add flag here ▸**: pick a colour and the pin (or flag) drops exactly where you right-clicked. Type its title and press **↵**.
 - **Measure (ruler)**, **Draw freehand outline**, **Draw circle**, **Draw rectangle**: draw one shape, then you're back to panning. **Esc** cancels.
 - **Zoom ▸**: fit the slide, zoom in or out, or jump to a magnification (1.25× … 40×).
-- **Rotate ▸**, **Undo**, **Redo** and **Save view as PNG…**
+- **Rotate ▸**, **Undo**, **Redo**, **Save view as PNG…** and **Save area as PNG…** (see [Snapshot](viewing.md#snapshot))
+- **Keyboard shortcuts**: every key on one sheet (or press **?**).
 
 Right-click a pin or shape for its own menu: **Rename**, **Style ▸** (pin or flag), **Colour ▸** and **Delete**.
 
-Pins and flags are the two pin icons NDP.view2 uses, and both open there unchanged.
+Pins and flags are the two pin icons NDP.view2 uses, and both open there unchanged. Their needle (or pole) narrows to a sharp point, and an edge runs round the whole icon, so you can see exactly where it points on any stain. In **Preferences ▸ Pins & shapes**, **Pin edge** makes the edge thinner or thicker (or turns it off), and **Edge colour** sets it to white, black or **Adaptive** (the default): black where the slide is pale, white where it's dark, chosen for each pin.
+
+**Pin look** and **Flag look** (same place) change how pins and flags are drawn: push-pin, flag, teardrop, bullseye, cross-hair or arrow. Bullseye and cross-hair are centred on the point; the others point at it. This only changes how they look in Slide Viewer: the `.ndpa` file still holds an ordinary pin or flag, so NDP.view2 and your instructor's grading see no difference.
 
 ## The tools
 
 The keys below pick a tool directly. For buttons, turn on the tool bar in **Preferences ▸ Viewing ▸ tool bar**; it then sits at the bottom of the slide.
 
+A tool stays on until you stop it, so you can place several pins in a row. While one is on, a card at the top of the slide names it and says what a click does. **To stop, press V** (the Pan tool), **Esc**, or the tool's own key again, or click **Stop** on the card. Press **?** for a sheet of every keyboard shortcut.
+
 | Tool | Key | How to use it |
 | --- | --- | --- |
-| **Pan** | V | Drag to move around. Click a pin or shape to select it. |
+| **Pan** | V | Drag to move around. Click a pin or shape to select it. **V** also stops any of the other tools. |
 | **Pin** | P | Click to place a pin, type its title, and press **↵**. Dragging still pans. |
 | **Ruler** | R | Drag from one end to the other. The length shows as you drag. Let go to keep it, or press **Esc** to cancel. See [Measuring](measuring.md#the-ruler). |
 | **Freehand** | F | Drag to draw around a structure; let go to close the outline. Or click point by point, then double-click (or press **↵**, or click the first point) to close it. **⌫** removes the last point. |
 | **Circle** | C | Drag from the centre outwards. |
 | **Rectangle** | B | Drag from one corner to the opposite corner. |
 
-The scroll wheel zooms with every tool. **Esc** cancels a shape you're drawing; press it again to clear the selection, and once more to go back to **Pan**.
+The scroll wheel zooms with every tool. **Esc** cancels a shape you're drawing; press it again to go back to **Pan**, and once more to clear the selection.
 
 No mouse? Press **X** for the keyboard cursor, then **P** places a pin and **Space** sets the points of a ruler or shape. See [Keyboard only](accessibility.md#keyboard-only).
 
@@ -51,7 +56,7 @@ Titles show next to the pins on the slide; turn them off in **Preferences ▸ Pi
 - **Select**: click a pin or shape with the Pan tool, or click its row in the **Annotations** tab of the right panel. Clicking a row also moves the view to it. **⇧-click** selects several.
 - **Rename**: double-click the pin, or its row in the list, or select it and press **↵**. Type the new title and press **↵** (**Esc** keeps the old one).
 - **Move**: drag a pin, or the outline of a shape. Once a shape is selected you can also drag it from the inside.
-- **Reshape**: select it, then drag the white squares: the ends of a ruler, the corners of a rectangle, the points of an outline, or the square on a circle's edge for its size.
+- **Reshape**: select it, then drag the white squares: the ends of a ruler, the corners of a rectangle, the points of an outline, or the square on a circle's edge for its size. An outline drawn by dragging has too many points to show as squares, so it has none: move it, or draw it again.
 - **Colour**: right-click it, or click the colour dot in the list. New pins use the colour in **Preferences ▸ Pins & shapes**, green by default. NDP.view2 has a fixed set of pin colours, so a pin's colour is matched to the nearest one of those.
 - **Delete**: select it and press **Delete** (or **⌫**), or right-click it and choose **Delete**.
 - **Undo** with **⌘Z** and **redo** with **⇧⌘Z** (Ctrl+Z and Ctrl+Y on Windows). Undo works for placing, moving, reshaping, renaming and deleting.

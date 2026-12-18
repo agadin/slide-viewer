@@ -427,3 +427,109 @@
   text-overflow: ellipsis;
   color: var(--tx-1);
 }
+
+/* ---------- the active drawing tool and how to stop it, top centre (ToolHint.tsx) ---------- */
+.sv-toolhint {
+  position: absolute;
+  z-index: 6;
+  top: 12px;
+  left: calc(var(--side-w, 0px) + (100% - var(--side-w, 0px) - var(--panel-w, 0px)) / 2);
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: calc(100% - var(--side-w, 0px) - var(--panel-w, 0px) - 2 * var(--gap, 10px));
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 5px 6px 5px 14px;
+  border-radius: 999px;
+  font-size: calc(12px * var(--ts, 1));
+  color: var(--tx-2);
+  white-space: nowrap;
+}
+.sv-toolhint .name {
+  font-weight: 650;
+  color: var(--tx-1);
+}
+.sv-toolhint .what,
+.sv-toolhint .keys {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.sv-toolhint kbd {
+  font: calc(12px * var(--ts, 1)) var(--mono);
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--fill-1);
+  color: var(--tx-1);
+}
+.sv-toolhint .tbtn {
+  height: 24px;
+  padding: 0 9px;
+}
+
+/* ---------- keyboard shortcut legend (ShortcutsDialog.tsx) ---------- */
+.modal.sv-keys:not(.prefs-modal) {
+  width: min(980px, calc(100vw - 48px));
+  max-height: calc(100vh - 64px);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.sv-keys-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.sv-keys-head .grow {
+  flex: 1;
+}
+.sv-keys-body {
+  padding: 8px 0 0;
+  min-height: 0;
+}
+.sv-keys-body .hp-article {
+  display: block;
+  columns: 2 400px;
+  column-gap: 28px;
+}
+.sv-keys-body .hp-article > p:first-child {
+  column-span: all;
+  margin-bottom: 6px;
+}
+.sv-keys-body .hp-article h3 {
+  font-size: calc(14px * var(--ts, 1));
+  margin: 10px 0 4px;
+  break-after: avoid;
+}
+.sv-keys-body .hp-table {
+  break-inside: avoid;
+  width: 100%;
+  margin-bottom: 6px;
+}
+
+/* ---------- snapshot: dragging out an area (Snapshot.tsx) ---------- */
+.sv-area-pick {
+  position: absolute;
+  inset: 0;
+  z-index: 7;
+  cursor: crosshair;
+  touch-action: none;
+}
+.sv-area-pick .box {
+  position: absolute;
+  border: 1.5px solid #fff;
+  outline: 1px solid rgba(0, 0, 0, 0.7);
+  box-shadow: 0 0 0 100vmax rgba(0, 0, 0, 0.35);
+  pointer-events: none;
+}
+.sv-area-pick .box .dims {
+  position: absolute;
+  right: 0;
+  bottom: -22px;
+  font: 500 calc(12px * var(--ts, 1))/1 var(--mono);
+  color: #fff;
+  background: rgba(14, 14, 16, 0.75);
+  padding: 3px 6px;
+  border-radius: 4px;
+  white-space: nowrap;
+}

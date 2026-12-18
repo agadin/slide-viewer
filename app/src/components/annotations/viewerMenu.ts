@@ -3,7 +3,7 @@
  * Preferences ▸ Viewing), this is where annotations are placed and the zoom is changed.
  *
  *   empty slide  → Add pin ▸ / Add flag ▸ (colours), Ruler / Freehand / Circle / Rectangle,
- *                  Zoom ▸ (fit, in, out, presets), Rotate ▸, Undo / Redo, Snapshot
+ *                  Zoom ▸ (fit, in, out, presets), Rotate ▸, Undo / Redo, Snapshot (view / area), shortcuts
  *   annotation   → Rename, Pin style ▸ (pins), Colour ▸, Delete
  *
  * a11y: the same menus open from the keyboard (⇧F10 / the Menu key, or ↵ with the keyboard cursor on;
@@ -85,6 +85,9 @@ export function slideMenu(o: { placePin: (style: PinStyle, hex: string) => void;
     { label: "Undo", shortcut: "⌘Z", disabled: !s.annotations.undo.length, onSelect: s.undo },
     { label: "Redo", shortcut: "⌘⇧Z", disabled: !s.annotations.redo.length, onSelect: s.redo },
     { label: "Save view as PNG…", shortcut: "⇧S", onSelect: () => fireMenu("snapshot") },
+    { label: "Save area as PNG…", shortcut: "⇧A", onSelect: () => fireMenu("snapshot_area") },
+    "sep",
+    { label: "Keyboard shortcuts", shortcut: "?", onSelect: () => fireMenu("shortcuts") },
   ];
 }
 

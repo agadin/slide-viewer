@@ -60,13 +60,54 @@ export interface AnnotationSettings {
   autosaveMs: number;
   /** colour of the links to annotations in a slide description ("#rrggbb"); they're bold too */
   linkColor: string;
+  /** width (px) of the white outline round pin and flag icons, so they show on dark structures; 0 = none */
+  pinEdge: number;
+  /** colour of that outline: white, black, or "auto" (black on pale parts of the slide, white on dark ones) */
+  pinEdgeColor: PinEdgeColor;
+  /**
+   * How pins and flags are drawn in this app (display only: the .ndpa keeps NDP.view's pin / flag, so
+   * files and NDP.view2 are unchanged).
+   */
+  pinLook: Marker;
+  flagLook: Marker;
+  /** the stain shown behind the pin preview in Preferences (click it for the next one) */
+  previewStain: string;
 }
+export type PinEdgeColor = "white" | "black" | "auto";
+/** the marker drawn for a pin or a flag (Preferences ▸ Pins & shapes ▸ Pin look / Flag look) */
+export type Marker = "pushpin" | "flag" | "teardrop" | "bullseye" | "crosshair" | "arrow";
+export const MARKERS: [Marker, string][] = [
+  ["pushpin", "Push-pin"],
+  ["flag", "Flag"],
+  ["teardrop", "Teardrop"],
+  ["bullseye", "Bullseye"],
+  ["crosshair", "Cross-hair"],
+  ["arrow", "Arrow"],
+];
 const annotationDefaults: AnnotationSettings = {
   defaultColor: "#00ff00",
   showTitles: true,
   autosaveMs: 1000,
   linkColor: "#6cb8ff",
+  pinEdge: 1.5,
+  pinEdgeColor: "auto",
+  pinLook: "pushpin",
+  flagLook: "flag",
+  previewStain: "he",
 };
+/** the choices for pinEdge in Preferences ▸ Pins & shapes */
+export const PIN_EDGES: [string, string][] = [
+  ["0", "None"],
+  ["1.5", "Thin"],
+  ["3", "Medium"],
+  ["5", "Thick"],
+];
+/** the choices for pinEdgeColor */
+export const PIN_EDGE_COLORS: [PinEdgeColor, string][] = [
+  ["auto", "Adaptive"],
+  ["white", "White"],
+  ["black", "Black"],
+];
 // ================================================================ end annotations
 
 // ================================================================ filters (owner: filters)

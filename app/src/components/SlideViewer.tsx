@@ -39,6 +39,7 @@ import { TimeBar } from "./viewer/TimeBar";
 import { ZoomPresets } from "./viewer/ZoomPresets";
 import { ZSlider } from "./viewer/ZSlider";
 import { Snapshot } from "./viewer/Snapshot";
+import { ToolHint } from "./annotations/ToolHint";
 import { MAX_ZOOM_PIXEL_RATIO } from "./viewer/viewMath";
 import { fitVisible, setActiveViewer } from "./viewer/viewerHandle";
 import { makeCoords } from "./viewer/makeCoords";
@@ -335,6 +336,7 @@ export function SlideViewer() {
           <>
             <ViewerDescription info={info} />
             <AnnotationLayer />
+            <ToolHint />
             <Navigator />
             <ScaleBar />
             <ZoomPresets />

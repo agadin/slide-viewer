@@ -22,7 +22,7 @@ Everything you can do with the mouse also works from the keyboard. **Tab** moves
 - **Measure**: press **R**, then **Space** on the first end, move with the arrows, and **Space** on the second end. **C** (circle: centre, then edge) and **B** (rectangle: corner to corner) work the same way. The shape follows the cross-hair until you press **Space** the second time.
 - **Outline**: press **F**, then **Space** for each point. **⇧↵**, or **Space** back on the first point, closes the outline. **⌫** removes the last point.
 - **Select**: with the Pan tool (**V**), **Space** selects what's under the cross-hair and **↵** opens the right-click menu there.
-- **Esc** cancels a drawing, then clears the selection, then goes back to the Pan tool, and finally hides the cross-hair.
+- **Esc** cancels a drawing, then goes back to the Pan tool, then clears the selection, and finally hides the cross-hair.
 
 **Work with pins and shapes.** **N** selects the next annotation and moves the view to it, and **⇧N** the previous one. **F2** renames the selection. **⌥** + arrow moves it a little (**⌥⇧** + arrow moves it further). **⇧F10**, or the Menu key on a Windows keyboard, opens its menu: style, colour, rename and delete. In the annotation list on the right, Tab to a row and press **↵** to select it or **F2** to rename it.
 

@@ -173,3 +173,21 @@ export function snapshotName(slidePath: string | null | undefined): string {
   const stem = base.replace(/\.[^.]+$/, "") || "slide";
   return `${stem} view.png`;
 }
+
+/** a rectangle in screen CSS px (a snapshot area) */
+export interface ScreenRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+/** the box dragged from a to b, kept inside a w × h view */
+export function dragRect(a: Pt, b: Pt, w: number, h: number): ScreenRect {
+  const cl = (v: number, max: number) => Math.max(0, Math.min(max, v));
+  const x0 = cl(Math.min(a.x, b.x), w), x1 = cl(Math.max(a.x, b.x), w);
+  const y0 = cl(Math.min(a.y, b.y), h), y1 = cl(Math.max(a.y, b.y), h);
+  return { x: x0, y: y0, width: x1 - x0, height: y1 - y0 };
+}
+/** smallest snapshot area worth saving (CSS px each way) */
+export const MIN_AREA = 8;

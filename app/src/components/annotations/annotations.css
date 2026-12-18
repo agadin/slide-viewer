@@ -313,3 +313,14 @@
   line-height: 1.4;
   color: var(--tx-2);
 }
+
+/* Preferences ▸ Pins & shapes: the marker preview (styled in App.css) is a button the full width of its group */
+button.preview-strip {
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  box-shadow: none;
+  cursor: pointer;
+}

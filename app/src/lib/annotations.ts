@@ -15,6 +15,7 @@ import type { ViewerCoords } from "./viewerContext";
 import type { Pt } from "./coords";
 import { uid } from "./util";
 import { useStore } from "./store";
+import { useSettings, type Marker } from "./settings";
 import { area, dist, fmtArea, fmtLength, perimeter } from "./measure";
 import { anchorOf, nearestPinColor, newSource, nextNdpaId, type NdpaDocument } from "./ndpa";
 import { annotationStyle, colorName, type AnnotationStyle } from "./a11y"; // a11y(visual)
@@ -304,9 +305,16 @@ export interface Hit {
 }
 
 const MAX_HANDLES = 400;
+/**
+ * A freehand outline with more points than this was drawn by dragging (a point every few px): its points
+ * get no squares, which would bury the line and catch every drag on the outline. Click-by-click outlines
+ * (a handful of points) keep them.
+ */
+export const MAX_FREEHAND_HANDLES = 40;
 /** edit handles of an annotation in screen space */
-export function handlesOf(coords: ViewerCoords, a: Annotation): { h: Handle; p: Pt }[] {
+export function handlesOf(coords: ViewerCoords, a: Pick<Annotation, "kind" | "points" | "radiusNm">): { h: Handle; p: Pt }[] {
   if (!editable(a) || a.kind === "pin") return [];
+  if (a.kind === "freehand" && a.points.length > MAX_FREEHAND_HANDLES) return [];
   if (a.kind === "circle") {
     const c = coords.nmToScreen(a.points[0]);
     const r = (a.radiusNm ?? 0) * coords.screenPxPerNm();
@@ -338,8 +346,8 @@ export function hitTest(
     const s = a.points.map((q) => coords.nmToScreen(q));
     if (a.kind === "pin") {
       const ps = PIN_SIZE * annotationStyle().pinScale; // a11y(visual): larger pins are hit where they're drawn
-      const head = pinHead(s[0], ps, a.pinStyle);
-      if (Math.hypot(p.x - head.x, p.y - head.y) <= ps * 0.45 || distToSeg(p, s[0], head) <= tol) return { id: a.id, part: "edge" };
+      const g = markerGeom(markerFor(a.pinStyle), s[0], ps);
+      if (Math.hypot(p.x - g.head.x, p.y - g.head.y) <= Math.max(g.r + 3, ps * 0.45) || distToSeg(p, s[0], g.head) <= tol) return { id: a.id, part: "edge" };
       continue;
     }
     if (a.kind === "circle") {
@@ -373,43 +381,144 @@ export interface PaintOptions {
   calibrated?: boolean;
   /** an annotation whose title is being edited inline (its label isn't drawn) */
   editingId?: string | null;
+  /** reads the slide's brightness under a pin, for the adaptive pin edge (none: the edge is white) */
+  bgLuma?: LumaAt;
 }
 
 const INK = "rgba(18,18,18,0.9)";
 const FONT = '500 12px "IBM Plex Sans", -apple-system, "Segoe UI", sans-serif';
 const SEL = "#8cc8ff";
 
+/**
+ * A pin's needle or a flag's pole: a thin wedge from the point (x0, y0), where it ends in a sharp tip,
+ * to (x1, y1), where it is `w` px wide. White with a dark edge, so it shows on any stain.
+ */
+function needlePath(ctx: CanvasRenderingContext2D, x0: number, y0: number, x1: number, y1: number, w: number) {
+  const len = Math.hypot(x1 - x0, y1 - y0) || 1;
+  const nx = (-(y1 - y0) / len) * (w / 2), ny = ((x1 - x0) / len) * (w / 2);
+  ctx.beginPath();
+  ctx.moveTo(x0, y0);
+  ctx.lineTo(x1 + nx, y1 + ny);
+  ctx.lineTo(x1 - nx, y1 - ny);
+  ctx.closePath();
+}
+function drawNeedle(ctx: CanvasRenderingContext2D, x0: number, y0: number, x1: number, y1: number, w: number) {
+  ctx.save();
+  needlePath(ctx, x0, y0, x1, y1, w);
+  ctx.lineJoin = "round";
+  // a dark edge, then a white core: the core shows on dark structures, the edge on pale ones
+  ctx.lineWidth = 2;
+  ctx.strokeStyle = "rgba(0,0,0,0.85)";
+  ctx.stroke();
+  ctx.fillStyle = "#ffffff";
+  ctx.fill();
+  ctx.restore();
+}
+
+export const EDGE_WHITE = "rgba(255,255,255,0.95)";
+export const EDGE_BLACK = "rgba(0,0,0,0.9)";
+/** Adaptive edge: above this mean luminance (0–1) under the icon the slide counts as pale, and the edge is black */
+export const PALE_LUMA = 0.6;
+
+/**
+ * Mean luminance (0–1) of the slide under a screen box (CSS px), for the adaptive pin edge; null when it
+ * can't be read. `read` gives the box's pixels from wherever the slide is drawn (the viewer's canvas, or a
+ * snapshot's own picture).
+ */
+export type LumaAt = (x0: number, y0: number, x1: number, y1: number) => number | null;
+
+/** a LumaAt over a 2D canvas whose pixels are (CSS px − origin) × k */
+export function canvasLuma(src: CanvasRenderingContext2D, k: number, ox = 0, oy = 0): LumaAt {
+  let broken = false;
+  return (x0, y0, x1, y1) => {
+    if (broken) return null;
+    const W = src.canvas.width, H = src.canvas.height;
+    const px0 = Math.max(0, Math.floor((x0 - ox) * k)), py0 = Math.max(0, Math.floor((y0 - oy) * k));
+    const px1 = Math.min(W, Math.ceil((x1 - ox) * k)), py1 = Math.min(H, Math.ceil((y1 - oy) * k));
+    if (px1 <= px0 || py1 <= py0) return null;
+    try {
+      return meanLuma(src.getImageData(px0, py0, px1 - px0, py1 - py0).data);
+    } catch {
+      broken = true; // a canvas we may not read: fall back to the white edge
+      return null;
+    }
+  };
+}
+
+/** mean relative luminance (0–1) of RGBA pixels, ignoring transparent ones (off the slide); null if none */
+export function meanLuma(d: ArrayLike<number>): number | null {
+  let sum = 0, n = 0;
+  for (let i = 0; i < d.length; i += 4) {
+    if (d[i + 3] < 128) continue;
+    sum += 0.2126 * d[i] + 0.7152 * d[i + 1] + 0.0722 * d[i + 2];
+    n++;
+  }
+  return n ? sum / n / 255 : null;
+}
+
+/** the outline colour for a pin's edge setting and the luminance under it (null: unknown) */
+export function edgeColor(mode: string | undefined, luma: number | null): string {
+  if (mode === "black") return EDGE_BLACK;
+  if (mode === "white") return EDGE_WHITE;
+  return luma !== null && luma > PALE_LUMA ? EDGE_BLACK : EDGE_WHITE;
+}
+
+/**
+ * The white outline round a pin or flag icon (Preferences ▸ Pins & shapes ▸ White edge): each part's
+ * outline stroked wide in white underneath it, so the icon stands off dark structures. `edge` = px of white.
+ */
+function whiteEdge(ctx: CanvasRenderingContext2D, edge: number, paths: (() => void)[], color = EDGE_WHITE) {
+  if (!(edge > 0)) return;
+  ctx.save();
+  ctx.lineJoin = "round";
+  ctx.lineCap = "round";
+  ctx.lineWidth = 2 + 2 * edge; // the dark edge is 1 px each side; the outline goes beyond it
+  ctx.strokeStyle = color;
+  for (const p of paths) {
+    p();
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+/** the selection: a blue band round the marker's own outline, just outside its edge (drawn first, underneath) */
+const SEL_BAND = 7;
+function selOutline(ctx: CanvasRenderingContext2D, edge: number, paths: (() => void)[], base = 2) {
+  ctx.save();
+  ctx.lineJoin = "round";
+  ctx.lineCap = "round";
+  ctx.lineWidth = base + 2 * Math.max(0, edge) + SEL_BAND;
+  ctx.strokeStyle = SEL;
+  for (const p of paths) {
+    p();
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
 /** NDP.view-style flag: pole foot at (x, y), the flag waving off the top of the pole */
-export function drawFlag(ctx: CanvasRenderingContext2D, x: number, y: number, color: string, size = PIN_SIZE, selected = false) {
+export function drawFlag(ctx: CanvasRenderingContext2D, x: number, y: number, color: string, size = PIN_SIZE, selected = false, edge = 0, edgeCol = EDGE_WHITE) {
   const top = y - size * 1.05;
   const w = size * 0.62, h = size * 0.42;
+  const poleW = Math.max(3, size * 0.2);
+  const cloth = () => {
+    ctx.beginPath();
+    ctx.moveTo(x, top);
+    ctx.quadraticCurveTo(x + w * 0.5, top - h * 0.18, x + w, top + h * 0.08);
+    ctx.lineTo(x + w, top + h * 0.92);
+    ctx.quadraticCurveTo(x + w * 0.5, top + h * 0.82, x, top + h);
+    ctx.closePath();
+  };
   ctx.save();
   ctx.lineCap = "round";
   ctx.lineJoin = "round";
-  if (selected) {
-    ctx.beginPath();
-    ctx.ellipse(x + w * 0.45, top + h * 0.5, w * 0.75 + 3, h * 0.75 + 3, 0, 0, Math.PI * 2);
-    ctx.lineWidth = 2.5;
-    ctx.strokeStyle = SEL;
-    ctx.stroke();
-  }
-  // pole
-  ctx.beginPath();
-  ctx.moveTo(x, y);
-  ctx.lineTo(x, top);
-  ctx.lineWidth = 2.6;
-  ctx.strokeStyle = "rgba(255,255,255,0.55)";
-  ctx.stroke();
-  ctx.lineWidth = 1.4;
-  ctx.strokeStyle = "#3a3a3a";
-  ctx.stroke();
+  const parts = [() => needlePath(ctx, x, y, x, top + h * 0.5, poleW), cloth];
+  if (selected) selOutline(ctx, edge, parts);
+  whiteEdge(ctx, edge, parts, edgeCol);
+  // pole: sharp at the foot (the point that counts), wider at the top
+  drawNeedle(ctx, x, y, x, top + h * 0.5, poleW);
   // cloth, with a slight wave
-  ctx.beginPath();
-  ctx.moveTo(x, top);
-  ctx.quadraticCurveTo(x + w * 0.5, top - h * 0.18, x + w, top + h * 0.08);
-  ctx.lineTo(x + w, top + h * 0.92);
-  ctx.quadraticCurveTo(x + w * 0.5, top + h * 0.82, x, top + h);
-  ctx.closePath();
+  cloth();
   ctx.fillStyle = color;
   ctx.fill();
   ctx.lineWidth = 1.1;
@@ -418,34 +527,236 @@ export function drawFlag(ctx: CanvasRenderingContext2D, x: number, y: number, co
   ctx.restore();
 }
 
-/** a pin in its NDP.view icon style */
-export function drawPinStyled(ctx: CanvasRenderingContext2D, style: PinStyle | undefined, x: number, y: number, color: string, size = PIN_SIZE, selected = false) {
-  if (style === "flag") drawFlag(ctx, x, y, color, size, selected);
-  else drawPin(ctx, x, y, color, size, selected);
+/** the look for a pin of this style, from Preferences ▸ Pins & shapes (push-pin and flag by default) */
+export function markerFor(style: PinStyle | undefined): Marker {
+  const a = useSettings.getState().s.annotations;
+  return (style === "flag" ? a.flagLook : a.pinLook) ?? (style === "flag" ? "flag" : "pushpin");
 }
 
-/** NDP.view-style push-pin, needle tip at (x, y) */
-export function drawPin(ctx: CanvasRenderingContext2D, x: number, y: number, color: string, size = PIN_SIZE, selected = false) {
-  const { x: hx, y: hy } = pinHead({ x, y }, size);
-  const r = size * 0.34;
+/**
+ * Where a marker sits relative to its point p: `head` is the part you grab and the labels sit beside,
+ * `r` its radius. Bullseye and cross-hair are centred on the point; the others point at it from above.
+ */
+export function markerGeom(m: Marker, p: Pt, size = PIN_SIZE): { head: Pt; r: number; centred: boolean } {
+  switch (m) {
+    case "flag":
+      return { head: pinHead(p, size, "flag"), r: size * 0.48, centred: false };
+    case "teardrop":
+      return { head: { x: p.x, y: p.y - size * 0.95 }, r: size * 0.42, centred: false };
+    case "arrow":
+      return { head: { x: p.x + size * 0.55, y: p.y - size * 0.55 }, r: size * 0.32, centred: false };
+    case "bullseye":
+    case "crosshair":
+      return { head: p, r: size * 0.55, centred: true };
+    default:
+      return { head: pinHead(p, size), r: size * 0.34, centred: false };
+  }
+}
+
+/** a pin drawn as marker `m`, its point at (x, y) */
+export function drawMarker(
+  ctx: CanvasRenderingContext2D,
+  m: Marker,
+  x: number,
+  y: number,
+  color: string,
+  size = PIN_SIZE,
+  selected = false,
+  edge = 0,
+  edgeCol = EDGE_WHITE,
+) {
+  switch (m) {
+    case "flag":
+      return drawFlag(ctx, x, y, color, size, selected, edge, edgeCol);
+    case "teardrop":
+      return drawTeardrop(ctx, x, y, color, size, selected, edge, edgeCol);
+    case "bullseye":
+      return drawBullseye(ctx, x, y, color, size, selected, edge, edgeCol);
+    case "crosshair":
+      return drawCrosshair(ctx, x, y, color, size, selected, edge, edgeCol);
+    case "arrow":
+      return drawArrow(ctx, x, y, color, size, selected, edge, edgeCol);
+    default:
+      return drawPin(ctx, x, y, color, size, selected, edge, edgeCol);
+  }
+}
+
+/** a map-marker teardrop: its tip at (x, y), a round head above with a hole */
+function drawTeardrop(ctx: CanvasRenderingContext2D, x: number, y: number, color: string, size: number, selected: boolean, edge: number, edgeCol: string) {
+  const { head: c, r } = markerGeom("teardrop", { x, y }, size);
+  const d = y - c.y;
+  const phi = Math.acos(Math.min(1, r / d)); // tangent points either side of straight down
+  const body = () => {
+    ctx.beginPath();
+    ctx.moveTo(x, y);
+    ctx.arc(c.x, c.y, r, Math.PI / 2 + phi, Math.PI / 2 - phi + Math.PI * 2);
+    ctx.closePath();
+  };
+  ctx.save();
+  ctx.lineJoin = "round";
+  if (selected) selOutline(ctx, edge, [body]);
+  whiteEdge(ctx, edge, [body], edgeCol);
+  body();
+  ctx.fillStyle = color;
+  ctx.fill();
+  ctx.lineWidth = 1.2;
+  ctx.strokeStyle = INK;
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(c.x, c.y, r * 0.4, 0, Math.PI * 2);
+  ctx.fillStyle = "#fff";
+  ctx.fill();
+  ctx.lineWidth = 1;
+  ctx.stroke();
+  ctx.restore();
+}
+
+/** coloured rings over a dark edge (bullseye, cross-hair): `trace` adds the shape to the path */
+function strokeMarker(ctx: CanvasRenderingContext2D, trace: () => void, color: string, w: number, edge: number, edgeCol: string, selected = false) {
   ctx.save();
   ctx.lineCap = "round";
-  ctx.beginPath();
-  ctx.moveTo(x, y);
-  ctx.lineTo(hx - r * 0.5, hy + r * 0.5);
-  ctx.lineWidth = 2.6;
-  ctx.strokeStyle = "rgba(255,255,255,0.55)";
-  ctx.stroke();
-  ctx.lineWidth = 1.4;
-  ctx.strokeStyle = "#3a3a3a";
-  ctx.stroke();
   if (selected) {
-    ctx.beginPath();
-    ctx.arc(hx, hy, r + 4, 0, Math.PI * 2);
-    ctx.lineWidth = 2.5;
+    trace();
+    ctx.lineWidth = w + 2 + 2 * Math.max(0, edge) + SEL_BAND;
     ctx.strokeStyle = SEL;
     ctx.stroke();
   }
+  if (edge > 0) {
+    trace();
+    ctx.lineWidth = w + 2 + 2 * edge;
+    ctx.strokeStyle = edgeCol;
+    ctx.stroke();
+  }
+  trace();
+  ctx.lineWidth = w + 2;
+  ctx.strokeStyle = INK;
+  ctx.stroke();
+  ctx.lineWidth = w;
+  ctx.strokeStyle = color;
+  ctx.stroke();
+  ctx.restore();
+}
+
+/** two rings and a small centre dot, centred on (x, y) */
+function drawBullseye(ctx: CanvasRenderingContext2D, x: number, y: number, color: string, size: number, selected: boolean, edge: number, edgeCol: string) {
+  const r = size * 0.5;
+  const w = Math.max(2, size * 0.12);
+  strokeMarker(
+    ctx,
+    () => {
+      ctx.beginPath();
+      ctx.arc(x, y, r, 0, Math.PI * 2);
+      ctx.moveTo(x + r * 0.5, y);
+      ctx.arc(x, y, r * 0.5, 0, Math.PI * 2);
+    },
+    color,
+    w,
+    edge,
+    edgeCol,
+    selected,
+  );
+  // the centre: a dot just big enough to see, so the point itself stays visible
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(x, y, 1.8, 0, Math.PI * 2);
+  ctx.fillStyle = color;
+  ctx.fill();
+  ctx.lineWidth = 1;
+  ctx.strokeStyle = INK;
+  ctx.stroke();
+  ctx.restore();
+}
+
+/** four arms around an open centre, centred on (x, y) */
+function drawCrosshair(ctx: CanvasRenderingContext2D, x: number, y: number, color: string, size: number, selected: boolean, edge: number, edgeCol: string) {
+  const r0 = size * 0.28, r1 = size * 0.62;
+  strokeMarker(
+    ctx,
+    () => {
+      ctx.beginPath();
+      for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        ctx.moveTo(x + dx * r0, y + dy * r0);
+        ctx.lineTo(x + dx * r1, y + dy * r1);
+      }
+    },
+    color,
+    Math.max(2, size * 0.12),
+    edge,
+    edgeCol,
+    selected,
+  );
+}
+
+/** an arrow pointing down and left at (x, y) */
+function drawArrow(ctx: CanvasRenderingContext2D, x: number, y: number, color: string, size: number, selected: boolean, edge: number, edgeCol: string) {
+  const ux = Math.SQRT1_2, uy = -Math.SQRT1_2; // from the point towards the tail
+  const hl = size * 0.5, hw = size * 0.24; // head length, half width
+  const bx = x + ux * hl, by = y + uy * hl;
+  const tail = { x: x + ux * size * 1.15, y: y + uy * size * 1.15 };
+  const head = () => {
+    ctx.beginPath();
+    ctx.moveTo(x, y);
+    ctx.lineTo(bx - uy * hw, by + ux * hw);
+    ctx.lineTo(bx + uy * hw, by - ux * hw);
+    ctx.closePath();
+  };
+  ctx.save();
+  ctx.lineJoin = "round";
+  const shaftW = Math.max(2.5, size * 0.15);
+  const shaft = () => {
+    ctx.beginPath();
+    ctx.moveTo(bx, by);
+    ctx.lineTo(tail.x, tail.y);
+  };
+  if (selected) {
+    selOutline(ctx, edge, [head]);
+    selOutline(ctx, edge, [shaft], shaftW + 2);
+  }
+  if (edge > 0) whiteEdge(ctx, edge, [head], edgeCol);
+  strokeMarker(ctx, shaft, color, shaftW, edge, edgeCol);
+  head();
+  ctx.fillStyle = color;
+  ctx.fill();
+  ctx.lineWidth = 1.2;
+  ctx.strokeStyle = INK;
+  ctx.stroke();
+  ctx.restore();
+}
+
+/** a pin in its NDP.view icon style */
+export function drawPinStyled(
+  ctx: CanvasRenderingContext2D,
+  style: PinStyle | undefined,
+  x: number,
+  y: number,
+  color: string,
+  size = PIN_SIZE,
+  selected = false,
+  edge = 0,
+  edgeCol = EDGE_WHITE,
+) {
+  if (style === "flag") drawFlag(ctx, x, y, color, size, selected, edge, edgeCol);
+  else drawPin(ctx, x, y, color, size, selected, edge, edgeCol);
+}
+
+/** NDP.view-style push-pin, needle tip at (x, y) */
+export function drawPin(ctx: CanvasRenderingContext2D, x: number, y: number, color: string, size = PIN_SIZE, selected = false, edge = 0, edgeCol = EDGE_WHITE) {
+  const { x: hx, y: hy } = pinHead({ x, y }, size);
+  const r = size * 0.34;
+  const needleW = Math.max(3, size * 0.22);
+  ctx.save();
+  ctx.lineCap = "round";
+  const parts = [
+    () => needlePath(ctx, x, y, hx - r * 0.3, hy + r * 0.3, needleW),
+    () => {
+      ctx.beginPath();
+      ctx.arc(hx, hy, r, 0, Math.PI * 2);
+    },
+  ];
+  if (selected) selOutline(ctx, edge, parts);
+  whiteEdge(ctx, edge, parts, edgeCol);
+  // needle: sharp at the point (the point that counts), widening into the head
+  drawNeedle(ctx, x, y, hx - r * 0.3, hy + r * 0.3, needleW);
   const g = ctx.createRadialGradient(hx - r * 0.35, hy - r * 0.35, r * 0.1, hx, hy, r);
   g.addColorStop(0, "rgba(255,255,255,0.8)");
   g.addColorStop(0.35, color);
@@ -510,11 +821,19 @@ function strokeTwice(ctx: CanvasRenderingContext2D, color: string, width: number
 }
 
 /** a11y(visual): a white ring under a pin's head (or a flag's cloth) and needle, for the colour-blind-safe display */
-function drawPinHalo(ctx: CanvasRenderingContext2D, style: PinStyle | undefined, x: number, y: number, size: number) {
-  const h = pinHead({ x, y }, size, style);
+function drawPinHalo(ctx: CanvasRenderingContext2D, m: Marker, x: number, y: number, size: number) {
+  const g = markerGeom(m, { x, y }, size);
   ctx.save();
   ctx.beginPath();
-  ctx.arc(h.x, h.y, size * (style === "flag" ? 0.48 : 0.34) + 3, 0, Math.PI * 2);
+  ctx.arc(g.head.x, g.head.y, g.r + 3, 0, Math.PI * 2);
+  if (g.centred) {
+    // a ring, not a disc: a centred marker must not hide the structure it marks
+    ctx.lineWidth = 4;
+    ctx.strokeStyle = "rgba(255,255,255,0.95)";
+    ctx.stroke();
+    ctx.restore();
+    return;
+  }
   ctx.fillStyle = "rgba(255,255,255,0.95)";
   ctx.fill();
   ctx.lineWidth = 1.5;
@@ -532,8 +851,8 @@ function tracePath(ctx: CanvasRenderingContext2D, s: Pt[], closed: boolean) {
 /** where a shape's label goes (screen) */
 function labelAt(coords: ViewerCoords, a: Annotation, s: Pt[], ps = PIN_SIZE): Pt {
   if (a.kind === "pin") {
-    const h = pinHead(s[0], ps, a.pinStyle);
-    return { x: h.x + ps * (a.pinStyle === "flag" ? 0.4 : 0.45), y: h.y };
+    const g = markerGeom(markerFor(a.pinStyle), s[0], ps);
+    return { x: g.head.x + g.r + 4, y: g.head.y };
   }
   if (a.kind === "circle") {
     const r = (a.radiusNm ?? 0) * coords.screenPxPerNm();
@@ -558,6 +877,9 @@ export function paintAnnotations(ctx: CanvasRenderingContext2D, coords: ViewerCo
   const pxPerNm = coords.screenPxPerNm();
   const ax = annotationStyle(); // a11y(visual)
   const ps = PIN_SIZE * ax.pinScale;
+  // Preferences ▸ Pins & shapes ▸ Pin edge: its width, and white / black / adaptive
+  const edge = Number(useSettings.getState().s.annotations.pinEdge ?? 1.5);
+  const edgeMode = useSettings.getState().s.annotations.pinEdgeColor ?? "auto";
   ctx.save();
   ctx.scale(scale, scale);
   ctx.lineJoin = "round";
@@ -569,8 +891,17 @@ export function paintAnnotations(ctx: CanvasRenderingContext2D, coords: ViewerCo
     const selected = sel.has(a.id);
     const color = a.color || "#00ff00";
     if (a.kind === "pin") {
-      if (ax.halo) drawPinHalo(ctx, a.pinStyle, s[0].x, s[0].y, ps);
-      drawPinStyled(ctx, a.pinStyle, s[0].x, s[0].y, color, ps, selected);
+      const m = markerFor(a.pinStyle);
+      if (ax.halo) drawPinHalo(ctx, m, s[0].x, s[0].y, ps);
+      let edgeCol = edgeColor(edgeMode, null);
+      if (edge > 0 && edgeMode === "auto" && opts.bgLuma) {
+        // the box the icon covers: its point and its head
+        const tip = s[0], g = markerGeom(m, tip, ps);
+        const x0 = Math.min(tip.x, g.head.x - g.r), x1 = Math.max(tip.x, g.head.x + g.r);
+        const y0 = Math.min(tip.y, g.head.y - g.r), y1 = Math.max(tip.y, g.head.y + g.r);
+        edgeCol = edgeColor("auto", opts.bgLuma(x0, y0, x1, y1));
+      }
+      drawMarker(ctx, m, s[0].x, s[0].y, color, ps, selected, edge, edgeCol);
     } else if (a.kind === "circle") {
       ctx.beginPath();
       ctx.arc(s[0].x, s[0].y, Math.max(0.5, (a.radiusNm ?? 0) * pxPerNm), 0, Math.PI * 2);

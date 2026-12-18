@@ -204,9 +204,16 @@ function tauriMock({ tileBase }) {
           window.__SV_A11Y_AUDIT__.saved.push(args.path);
           return null;
         case "write_bytes":
-        case "save_png":
+        case "save_png": {
           window.__SV_A11Y_AUDIT__.saved.push(cmd);
+          // a PNG's size is in its IHDR chunk (bytes 16–23, big-endian)
+          const b = args instanceof Uint8Array ? args : null;
+          if (cmd === "save_png" && b && b.length > 24) {
+            const v = new DataView(b.buffer, b.byteOffset);
+            window.__SV_A11Y_AUDIT__.png = [v.getUint32(16), v.getUint32(20)];
+          }
           return null;
+        }
         case "path_exists":
           return true;
         case "list_files":
@@ -431,6 +438,58 @@ async function axeScreens(ctx, page) {
       await sleep(200);
     }
 
+    // a drawing tool's card (which tool, how to stop), the shortcut legend, and choosing a snapshot area
+    await page.locator(".openseadragon-canvas").focus();
+    await page.keyboard.press("p");
+    await page.waitForSelector(".sv-toolhint");
+    await audit(page, "drawing tool card");
+    await shot(page, "tool-card");
+    await page.keyboard.press("p");
+    await sleep(100);
+    check((await page.locator(".sv-toolhint").count()) === 0, "the tool's key again stops it (the card goes)");
+    await page.keyboard.press("Shift+?");
+    await page.waitForSelector(".sv-keys");
+    await sleep(200);
+    await audit(page, "keyboard shortcut legend");
+    await shot(page, "shortcut-legend");
+    await page.keyboard.press("Escape");
+    await sleep(150);
+    check((await page.locator(".sv-keys").count()) === 0, "Esc closes the shortcut legend");
+    await page.locator(".openseadragon-canvas").focus();
+    await page.keyboard.press("Shift+A");
+    await page.waitForSelector(".sv-area-pick");
+    {
+      const vb = await page.locator(".openseadragon-canvas").boundingBox();
+      await page.mouse.move(vb.x + vb.width * 0.3, vb.y + vb.height * 0.3);
+      await page.mouse.down();
+      await page.mouse.move(vb.x + vb.width * 0.55, vb.y + vb.height * 0.6, { steps: 5 });
+      await audit(page, "choosing a snapshot area");
+      await shot(page, "snapshot-area-pick");
+      await page.mouse.up();
+    }
+    await page.waitForSelector(".sv-snapshot");
+    await sleep(200);
+    check((await page.locator(".sv-snapshot h2").textContent()) === "Save area as PNG", "dragging an area opens the snapshot dialog for that area");
+    await audit(page, "snapshot dialog, area");
+    await shot(page, "snapshot-area-dialog");
+    {
+      // the saved picture is the area at the chosen resolution, not the whole view
+      const want = await page.evaluate(() => document.querySelector(".sv-snapshot .size")?.textContent?.replace(/\s+/g, " ").trim());
+      // desktop: the stand-in records save_png's size; web: the PNG downloads, and its size is read from the file
+      const dl = WEB ? page.waitForEvent("download", { timeout: 15000 }).catch(() => null) : null;
+      await page.locator(".sv-snapshot .btn.light").click();
+      await page.waitForFunction(() => !document.querySelector(".sv-snapshot"), null, { timeout: 15000 }).catch(() => {});
+      let got = await page.evaluate(() => window.__SV_A11Y_AUDIT__.png);
+      if (WEB) {
+        const d = await dl;
+        const file = d ? await d.path() : null;
+        const b = file ? (await import("node:fs")).readFileSync(file) : null;
+        got = b && b.length > 24 ? [b.readUInt32BE(16), b.readUInt32BE(20)] : undefined;
+      }
+      check(!!got && `${got[0]} × ${got[1]} px` === want, "the area snapshot is saved at the area's size", `dialog said ${want}, saved ${got}`);
+    }
+    await sleep(150);
+
     // right-click menu and a submenu
     const box = await page.locator(".openseadragon-canvas").boundingBox();
     await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2, { button: "right" });
@@ -527,6 +586,20 @@ async function axeScreens(ctx, page) {
       await prefs.locator(".prefs-nav > button:not(.btn)").nth(i).click();
       await sleep(200);
       await audit(prefs, `preferences: ${panes[i].trim()}`);
+      await shot(prefs, `prefs-${panes[i].trim().toLowerCase().replace(/[^a-z]+/g, "-")}`);
+    }
+    // a narrow Preferences window: long choice rows (Pin look: six options) wrap instead of running off the edge
+    {
+      const size = prefs.viewportSize();
+      await prefs.setViewportSize({ width: 820, height: 800 });
+      await prefs.locator(".prefs-nav > button:not(.btn)", { hasText: "Pins" }).click();
+      await sleep(250);
+      const over = await prefs.evaluate(() =>
+        [...document.querySelectorAll(".prow2 .ctl > *")].filter((el) => el.getBoundingClientRect().right > el.closest(".prow2").getBoundingClientRect().right + 1).length,
+      );
+      check(over === 0, "Pins & shapes in a narrow window: no control runs past its row", `${over} do`);
+      await shot(prefs, "prefs-pins-narrow");
+      await prefs.setViewportSize(size);
     }
     // high contrast + larger text
     await prefs.evaluate(async () => {
@@ -717,7 +790,13 @@ async function keyboardWalk(page) {
   const tab = await tabUntil(page, () => document.activeElement?.getAttribute("role") === "tab");
   check(tab, "Tab reaches the panel tabs");
   if (tab) {
-    for (let i = 0; i < 3 && !(await st(() => /adjust/i.test(document.activeElement?.textContent || ""))); i++) await page.keyboard.press("ArrowRight");
+    // → moves the focus after a render: check only once it has landed, or quick presses wrap past Adjust
+    for (let i = 0; i < 3 && !(await st(() => /adjust/i.test(document.activeElement?.textContent || ""))); i++) {
+      await page.keyboard.press("ArrowRight");
+      await sleep(150);
+    }
+    // the Adjust panel renders after the tab is chosen: wait for it, or Tab can run past it before it exists
+    await page.waitForSelector('#sv-tabpanel-adjust input[type="range"]', { timeout: 5000 }).catch(() => {});
     const slider = await tabUntil(page, () => document.activeElement?.type === "range");
     check(slider, "Tab reaches an adjustment slider");
     if (slider) {

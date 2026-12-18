@@ -10,8 +10,15 @@ import {
   defaultTitle,
   deleteAnnotations,
   duplicateTitles,
+  edgeColor,
+  EDGE_BLACK,
+  EDGE_WHITE,
+  handlesOf,
   hitTest,
+  markerGeom,
+  meanLuma,
   makeAnnotation,
+  MAX_FREEHAND_HANDLES,
   measureText,
   moveBy,
   rectFrom,
@@ -20,6 +27,7 @@ import {
 } from "../src/lib/annotations";
 import { choosePaths } from "../src/lib/autosave";
 import { useStore } from "../src/lib/store";
+import * as settingsMod from "../src/lib/settings";
 import type { Annotation } from "../src/lib/types";
 import type { ViewerCoords } from "../src/lib/viewerContext";
 
@@ -435,6 +443,49 @@ test("annotations: hit testing (screen space)", () => {
   eq(hitTest(coords, list, { x: 100, y: 100 }, { hidden: [pin.id] }), null, "hidden ones aren't hit");
   eq(hitTest(coords, list, { x: 900, y: 900 }), null, "miss");
   near(withVertex(box, 0, { x: 1.4, y: 2.6 }).points[0].y, 3, 0, "vertex rounding");
+  // freehand: a click-by-click outline keeps its squares; one drawn by dragging (many points) has none
+  const ring = (n: number) => Array.from({ length: n }, (_, i) => ({ x: 50000 + 20000 * Math.cos((2 * Math.PI * i) / n), y: 50000 + 20000 * Math.sin((2 * Math.PI * i) / n) }));
+  const few = makeAnnotation("freehand", ring(6), { color: "#00ff00", items: [] });
+  const many = makeAnnotation("freehand", ring(MAX_FREEHAND_HANDLES + 1), { color: "#00ff00", items: [] });
+  eq(handlesOf(coords, few).length, 6, "click-by-click outline: a square per point");
+  eq(handlesOf(coords, many).length, 0, "dragged outline: no squares");
+  const onPoint = coords.nmToScreen(many.points[0]);
+  eq(hitTest(coords, [many], onPoint, { selection: [many.id] })?.part, "edge", "dragged outline: grabbing a point moves the outline instead of reshaping it");
+});
+
+test("annotations: adaptive pin edge", () => {
+  const px = (r: number, g: number, b: number, a = 255) => [r, g, b, a];
+  near(meanLuma([...px(255, 255, 255), ...px(0, 0, 0)])!, 0.5, 1e-9, "mean of white and black");
+  near(meanLuma([...px(255, 255, 255), ...px(0, 0, 0, 0)])!, 1, 1e-9, "transparent pixels (off the slide) are ignored");
+  eq(meanLuma([...px(9, 9, 9, 0)]), null, "nothing readable → null");
+  eq(edgeColor("auto", 0.9), EDGE_BLACK, "adaptive: black on a pale background");
+  eq(edgeColor("auto", 0.2), EDGE_WHITE, "adaptive: white on a dark background");
+  eq(edgeColor("auto", null), EDGE_WHITE, "adaptive, unreadable: white");
+  eq(edgeColor("white", 0.95), EDGE_WHITE, "white stays white");
+  eq(edgeColor("black", 0.05), EDGE_BLACK, "black stays black");
+});
+
+test("annotations: pin and flag looks (Preferences, display only)", () => {
+  const p = { x: 100, y: 100 };
+  for (const m of ["bullseye", "crosshair"] as const) {
+    const g = markerGeom(m, p, 20);
+    ok(g.centred && g.head.x === 100 && g.head.y === 100, `${m} is centred on its point`);
+  }
+  for (const m of ["pushpin", "flag", "teardrop", "arrow"] as const) ok(markerGeom(m, p, 20).head.y < 100, `${m} points at it from above`);
+  const { useSettings } = settingsMod;
+  const before = useSettings.getState().s.annotations;
+  useSettings.getState().setSection("annotations", { pinLook: "bullseye" });
+  const k = 0.01;
+  const coords = {
+    nmToScreen: (q: { x: number; y: number }) => ({ x: q.x * k, y: q.y * k }),
+    screenToNm: (q: { x: number; y: number }) => ({ x: q.x / k, y: q.y / k }),
+    screenPxPerNm: () => k,
+  } as unknown as ViewerCoords;
+  const pin = makeAnnotation("pin", [{ x: 10000, y: 10000 }], { color: "#00ff00", items: [] });
+  eq(hitTest(coords, [pin], { x: 92, y: 106 })?.id, pin.id, "a bullseye is hit all round its point");
+  const out = serializeNdpa(emptyNdpa(), [pin]);
+  ok(!/bullseye/i.test(out), "the look isn't written to the .ndpa");
+  useSettings.getState().setSection("annotations", { pinLook: before.pinLook });
 });
 
 test("autosave: where to read and write", () => {

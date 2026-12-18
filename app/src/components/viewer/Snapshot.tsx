@@ -10,8 +10,11 @@
  *  4. annotations are painted with `paintAnnotations` (annotations' contract) in screen space,
  *  5. optional scale bar and title are burned in, and the PNG is saved with `savePng` via a save dialog.
  * If the region read fails it falls back to the on-screen canvas.
+ *
+ * Area (⇧A, "Save area as PNG…", or "Select an area…" in the dialog): drag a box over the slide first; the
+ * picture is then only that box (`opts.area`, screen CSS px), at the same resolution choices.
  */
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useViewer } from "../../lib/viewerContext";
 import { useStore } from "../../lib/store";
 import { useSettings } from "../../lib/settings";
@@ -19,13 +22,13 @@ import { useMenuEvent } from "../../lib/menu";
 import { basename, dirname, joinPath, platform, pickSavePath, savePng, slideRegion, withExt } from "../../lib/backend";
 import { applyFiltersToCanvas } from "../../lib/filters/pipeline";
 import { downloadBytes } from "../../lib/download";
-import { paintAnnotations } from "../../lib/annotations";
+import { canvasLuma, paintAnnotations } from "../../lib/annotations";
 import type { ViewerCoords } from "../../lib/viewerContext";
 import { planeKey, type SlideInfo } from "../../lib/types";
 import type OpenSeadragon from "openseadragon";
 import { Modal } from "../Modal";
 import { Check, Seg } from "../prefsUi";
-import { fmtMag, scaleBar, snapshotName, snapshotRegion } from "./viewMath";
+import { dragRect, fmtMag, MIN_AREA, scaleBar, snapshotName, snapshotRegion, type ScreenRect } from "./viewMath";
 
 const BG = "#222225";
 const MONO = 'ui-monospace, "SF Mono", Menlo, Consolas, monospace';
@@ -38,7 +41,10 @@ export interface SnapshotOptions {
   scaleBar: boolean;
   /** title text burned in (null = none) */
   title: string | null;
+  /** only this part of the view (CSS px from the view's top-left); default: the whole view */
+  area?: ScreenRect | null;
 }
+
 
 function roundRect(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number) {
   ctx.beginPath();
@@ -63,7 +69,10 @@ export async function renderSnapshot(
   const st = useStore.getState();
   const s = opts.scale;
   const rect = host.getBoundingClientRect();
-  const w = rect.width, h = rect.height;
+  // the part of the view to draw: the whole view, or the chosen area (ox, oy = its top-left)
+  const ar = opts.area && opts.area.width >= 1 && opts.area.height >= 1 ? opts.area : null;
+  const ox = ar?.x ?? 0, oy = ar?.y ?? 0;
+  const w = ar?.width ?? rect.width, h = ar?.height ?? rect.height;
   const out = document.createElement("canvas");
   out.width = Math.max(1, Math.round(w * s));
   out.height = Math.max(1, Math.round(h * s));
@@ -79,10 +88,10 @@ export async function renderSnapshot(
   const spi = Math.hypot(a, b); // screen px per image px
 
   const corners = [
-    { x: 0, y: 0 },
-    { x: w, y: 0 },
-    { x: w, y: h },
-    { x: 0, y: h },
+    { x: ox, y: oy },
+    { x: ox + w, y: oy },
+    { x: ox + w, y: oy + h },
+    { x: ox, y: oy + h },
   ].map((p) => coords.screenToImage(p));
   const reg = snapshotRegion(corners, spi, s);
   // only the part that is on the slide
@@ -103,7 +112,7 @@ export async function renderSnapshot(
       // sharpen radius is in CSS px; this canvas has `s` pixels per CSS px
       if (st.filters.enabled) src = applyFiltersToCanvas(src, { pxScale: s });
       ctx.save();
-      ctx.setTransform(a * s, b * s, c * s, d * s, o.x * s, o.y * s);
+      ctx.setTransform(a * s, b * s, c * s, d * s, (o.x - ox) * s, (o.y - oy) * s);
       ctx.imageSmoothingQuality = "high";
       ctx.drawImage(src, x0, y0, x1 - x0, y1 - y0);
       ctx.restore();
@@ -123,16 +132,20 @@ export async function renderSnapshot(
       } catch {
         /* draw unfiltered */
       }
-      ctx.drawImage(src, 0, 0, out.width, out.height);
+      // the screen canvas is in device px: k of them per CSS px
+      const k = screen.width / (rect.width || 1);
+      ctx.drawImage(src, ox * k, oy * k, w * k, h * k, 0, 0, out.width, out.height);
     }
   }
 
   if (opts.annotations && st.annotations.items.length) {
     ctx.save();
-    ctx.setTransform(s, 0, 0, s, 0, 0);
+    ctx.setTransform(s, 0, 0, s, -ox * s, -oy * s);
     paintAnnotations(ctx, coords, st.annotations.items, {
       selection: new Set(),
       showTitles: useSettings.getState().s.annotations.showTitles,
+      // the adaptive pin edge reads this picture (slide already drawn, filters applied)
+      bgLuma: canvasLuma(ctx, s, ox, oy),
       // no `scale`: the transform above already maps CSS px to output px (paintAnnotations would scale again)
     });
     ctx.restore();
@@ -156,7 +169,7 @@ export async function renderSnapshot(
     ctx.fillText(sub, 22, 46);
   }
   if (opts.scaleBar) {
-    const sb = scaleBar(1 / (coords.screenPxPerNm() * 1000), 160, info.calibrated);
+    const sb = scaleBar(1 / (coords.screenPxPerNm() * 1000), Math.min(160, Math.max(40, w * 0.4)), info.calibrated);
     if (sb) {
       ctx.font = `500 11px ${MONO}`;
       const bw = Math.max(sb.px, ctx.measureText(sb.label).width) + 20;
@@ -191,21 +204,35 @@ export function Snapshot() {
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [title, setTitle] = useState("");
+  /** the chosen area (null = the whole view), and whether one is being dragged out now */
+  const [area, setArea] = useState<ScreenRect | null>(null);
+  const [picking, setPicking] = useState(false);
   const saved = useSettings((s) => s.s.viewer.snapshot);
   const setSection = useSettings((s) => s.setSection);
   const slidePath = useStore((s) => s.slide.path);
   const o = { ...DEFAULT_OPTS, ...(saved ?? {}) };
   const setOpt = (p: Partial<typeof o>) => setSection("viewer", { snapshot: { ...o, ...p } });
 
-  useMenuEvent("snapshot", () => {
+  const openDialog = (a: ScreenRect | null) => {
     if (!useStore.getState().slide.info) return;
     setTitle((t) => t || (slidePath ? basename(slidePath).replace(/\.[^.]+$/, "") : ""));
+    setArea(a);
+    setPicking(false);
     setOpen(true);
+  };
+  useMenuEvent("snapshot", () => openDialog(null));
+  useMenuEvent("snapshot_area", () => {
+    if (!useStore.getState().slide.info) return;
+    setOpen(false);
+    setPicking(true);
   });
 
-  if (!viewer || !info || !open) return null;
+  if (!viewer || !info) return null;
+  if (picking && host)
+    return <AreaPicker host={host} onPick={(a) => openDialog(a)} onWholeView={() => openDialog(null)} onCancel={() => setPicking(false)} />;
+  if (!open) return null;
   const rect = host?.getBoundingClientRect();
-  const outW = Math.round((rect?.width ?? 0) * o.scale), outH = Math.round((rect?.height ?? 0) * o.scale);
+  const outW = Math.round((area?.width ?? rect?.width ?? 0) * o.scale), outH = Math.round((area?.height ?? rect?.height ?? 0) * o.scale);
 
   const save = async () => {
     if (!viewer || !info || !coords || !host) return;
@@ -225,6 +252,7 @@ export function Snapshot() {
         annotations: o.annotations,
         scaleBar: o.scaleBar,
         title: o.title && title.trim() ? title.trim() : null,
+        area,
       });
       const png = await toPng(canvas);
       if (path) {
@@ -244,9 +272,44 @@ export function Snapshot() {
 
   return (
     <Modal className="sv-snapshot" onClose={() => !busy && setOpen(false)} help="viewing/snapshot">
-      <h2>Save view as PNG</h2>
-      <p className="help">The visible part of the slide, with the current adjustments{o.annotations ? " and annotations" : ""}.</p>
+      <h2>{area ? "Save area as PNG" : "Save view as PNG"}</h2>
+      <p className="help">
+        {area ? "The area you chose" : "The visible part of the slide"}, with the current adjustments{o.annotations ? " and annotations" : ""}.
+      </p>
       <div className="rows">
+        <div className="row">
+          <span className="lbl" id="sv-snap-area">
+            Area
+          </span>
+          <div role="group" aria-labelledby="sv-snap-area" style={{ display: "contents" }}>
+            <Seg
+              value={area ? "area" : "view"}
+              options={[
+                ["view", "Whole view"],
+                ["area", area ? "Chosen area" : "Choose area…"],
+              ]}
+              onChange={(v) => {
+                if (v === "view") setArea(null);
+                else if (!area) {
+                  setOpen(false);
+                  setPicking(true);
+                }
+              }}
+            />
+          </div>
+          {area && (
+            <button
+              className="btn ghost"
+              onClick={() => {
+                setOpen(false);
+                setPicking(true);
+              }}
+              disabled={busy}
+            >
+              Choose again…
+            </button>
+          )}
+        </div>
         <div className="row">
           <span className="lbl" id="sv-snap-res">
             Resolution
@@ -309,5 +372,88 @@ export function Snapshot() {
         </button>
       </div>
     </Modal>
+  );
+}
+
+/**
+ * Drag out the area to save: a box over the view, with the rest dimmed. Esc cancels, ↵ takes the whole
+ * view instead (so the keyboard is never stuck here). Annotation input is paused underneath.
+ */
+function AreaPicker(p: { host: HTMLElement; onPick: (a: ScreenRect) => void; onWholeView: () => void; onCancel: () => void }) {
+  const [start, setStart] = useState<{ x: number; y: number } | null>(null);
+  const [cur, setCur] = useState<{ x: number; y: number } | null>(null);
+  const ref = useRef<HTMLDivElement>(null);
+  const { onCancel, onWholeView } = p;
+  const cbs = useRef(p);
+  cbs.current = p;
+  useEffect(() => {
+    const k = (e: KeyboardEvent) => {
+      if (e.key === "Escape" || e.key === "Enter") {
+        e.preventDefault();
+        e.stopPropagation();
+        if (e.key === "Escape") cbs.current.onCancel();
+        else cbs.current.onWholeView();
+      }
+    };
+    window.addEventListener("keydown", k, { capture: true });
+    ref.current?.focus({ preventScroll: true });
+    return () => window.removeEventListener("keydown", k, { capture: true });
+  }, []);
+  /** a pointer position in view CSS px (the area's coordinates) */
+  const at = (e: React.PointerEvent) => {
+    const r = p.host.getBoundingClientRect();
+    return { x: e.clientX - r.left, y: e.clientY - r.top };
+  };
+  const hostRect = p.host.getBoundingClientRect();
+  const box = start && cur ? dragRect(start, cur, hostRect.width, hostRect.height) : null;
+  // the overlay may not sit exactly on the view: draw the box in the overlay's own coordinates
+  const off = ref.current?.getBoundingClientRect();
+  const dx = off ? hostRect.left - off.left : 0, dy = off ? hostRect.top - off.top : 0;
+  return (
+    <div
+      ref={ref}
+      className="sv-area-pick"
+      tabIndex={-1}
+      aria-label="Choose the area to save as a PNG: drag a box over the slide. Escape cancels, Enter saves the whole view."
+      onPointerDown={(e) => {
+        if (e.button !== 0) return;
+        e.currentTarget.setPointerCapture(e.pointerId);
+        setStart(at(e));
+        setCur(at(e));
+      }}
+      onPointerMove={(e) => start && setCur(at(e))}
+      onPointerUp={(e) => {
+        if (!start) return;
+        const r = dragRect(start, at(e), hostRect.width, hostRect.height);
+        setStart(null);
+        setCur(null);
+        if (r.width >= MIN_AREA && r.height >= MIN_AREA) p.onPick(r);
+      }}
+      onContextMenu={(e) => {
+        e.preventDefault();
+        onCancel();
+      }}
+    >
+      {box && (
+        <div className="box" style={{ left: box.x + dx, top: box.y + dy, width: box.width, height: box.height }}>
+          <span className="dims">
+            {Math.round(box.width)} × {Math.round(box.height)}
+          </span>
+        </div>
+      )}
+      <div className="sv-toolhint sv-glass" role="status" onPointerDown={(e) => e.stopPropagation()}>
+        <span className="name">Save area as PNG</span>
+        <span className="what">Drag a box around the part to save</span>
+        <span className="keys">
+          <kbd>Esc</kbd> to cancel
+        </span>
+        <button type="button" className="tbtn" onClick={onWholeView}>
+          Whole view
+        </button>
+        <button type="button" className="tbtn" onClick={onCancel}>
+          Cancel
+        </button>
+      </div>
+    </div>
   );
 }
