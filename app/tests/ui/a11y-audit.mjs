@@ -475,9 +475,17 @@ async function axeScreens(ctx, page) {
     {
       // the saved picture is the area at the chosen resolution, not the whole view
       const want = await page.evaluate(() => document.querySelector(".sv-snapshot .size")?.textContent?.replace(/\s+/g, " ").trim());
+      // desktop: the stand-in records save_png's size; web: the PNG downloads, and its size is read from the file
+      const dl = WEB ? page.waitForEvent("download", { timeout: 15000 }).catch(() => null) : null;
       await page.locator(".sv-snapshot .btn.light").click();
       await page.waitForFunction(() => !document.querySelector(".sv-snapshot"), null, { timeout: 15000 }).catch(() => {});
-      const got = await page.evaluate(() => window.__SV_A11Y_AUDIT__.png);
+      let got = await page.evaluate(() => window.__SV_A11Y_AUDIT__.png);
+      if (WEB) {
+        const d = await dl;
+        const file = d ? await d.path() : null;
+        const b = file ? (await import("node:fs")).readFileSync(file) : null;
+        got = b && b.length > 24 ? [b.readUInt32BE(16), b.readUInt32BE(20)] : undefined;
+      }
       check(!!got && `${got[0]} × ${got[1]} px` === want, "the area snapshot is saved at the area's size", `dialog said ${want}, saved ${got}`);
     }
     await sleep(150);
@@ -782,7 +790,13 @@ async function keyboardWalk(page) {
   const tab = await tabUntil(page, () => document.activeElement?.getAttribute("role") === "tab");
   check(tab, "Tab reaches the panel tabs");
   if (tab) {
-    for (let i = 0; i < 3 && !(await st(() => /adjust/i.test(document.activeElement?.textContent || ""))); i++) await page.keyboard.press("ArrowRight");
+    // → moves the focus after a render: check only once it has landed, or quick presses wrap past Adjust
+    for (let i = 0; i < 3 && !(await st(() => /adjust/i.test(document.activeElement?.textContent || ""))); i++) {
+      await page.keyboard.press("ArrowRight");
+      await sleep(150);
+    }
+    // the Adjust panel renders after the tab is chosen: wait for it, or Tab can run past it before it exists
+    await page.waitForSelector('#sv-tabpanel-adjust input[type="range"]', { timeout: 5000 }).catch(() => {});
     const slider = await tabUntil(page, () => document.activeElement?.type === "range");
     check(slider, "Tab reaches an adjustment slider");
     if (slider) {
