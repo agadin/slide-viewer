@@ -481,6 +481,21 @@ function whiteEdge(ctx: CanvasRenderingContext2D, edge: number, paths: (() => vo
   ctx.restore();
 }
 
+/** the selection: a blue band round the marker's own outline, just outside its edge (drawn first, underneath) */
+const SEL_BAND = 7;
+function selOutline(ctx: CanvasRenderingContext2D, edge: number, paths: (() => void)[], base = 2) {
+  ctx.save();
+  ctx.lineJoin = "round";
+  ctx.lineCap = "round";
+  ctx.lineWidth = base + 2 * Math.max(0, edge) + SEL_BAND;
+  ctx.strokeStyle = SEL;
+  for (const p of paths) {
+    p();
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
 /** NDP.view-style flag: pole foot at (x, y), the flag waving off the top of the pole */
 export function drawFlag(ctx: CanvasRenderingContext2D, x: number, y: number, color: string, size = PIN_SIZE, selected = false, edge = 0, edgeCol = EDGE_WHITE) {
   const top = y - size * 1.05;
@@ -497,14 +512,9 @@ export function drawFlag(ctx: CanvasRenderingContext2D, x: number, y: number, co
   ctx.save();
   ctx.lineCap = "round";
   ctx.lineJoin = "round";
-  if (selected) {
-    ctx.beginPath();
-    ctx.ellipse(x + w * 0.45, top + h * 0.5, w * 0.75 + 3, h * 0.75 + 3, 0, 0, Math.PI * 2);
-    ctx.lineWidth = 2.5;
-    ctx.strokeStyle = SEL;
-    ctx.stroke();
-  }
-  whiteEdge(ctx, edge, [() => needlePath(ctx, x, y, x, top + h * 0.5, poleW), cloth], edgeCol);
+  const parts = [() => needlePath(ctx, x, y, x, top + h * 0.5, poleW), cloth];
+  if (selected) selOutline(ctx, edge, parts);
+  whiteEdge(ctx, edge, parts, edgeCol);
   // pole: sharp at the foot (the point that counts), wider at the top
   drawNeedle(ctx, x, y, x, top + h * 0.5, poleW);
   // cloth, with a slight wave
@@ -571,14 +581,6 @@ export function drawMarker(
   }
 }
 
-function selRing(ctx: CanvasRenderingContext2D, c: Pt, r: number) {
-  ctx.beginPath();
-  ctx.arc(c.x, c.y, r, 0, Math.PI * 2);
-  ctx.lineWidth = 2.5;
-  ctx.strokeStyle = SEL;
-  ctx.stroke();
-}
-
 /** a map-marker teardrop: its tip at (x, y), a round head above with a hole */
 function drawTeardrop(ctx: CanvasRenderingContext2D, x: number, y: number, color: string, size: number, selected: boolean, edge: number, edgeCol: string) {
   const { head: c, r } = markerGeom("teardrop", { x, y }, size);
@@ -592,7 +594,7 @@ function drawTeardrop(ctx: CanvasRenderingContext2D, x: number, y: number, color
   };
   ctx.save();
   ctx.lineJoin = "round";
-  if (selected) selRing(ctx, c, r + 5);
+  if (selected) selOutline(ctx, edge, [body]);
   whiteEdge(ctx, edge, [body], edgeCol);
   body();
   ctx.fillStyle = color;
@@ -610,9 +612,15 @@ function drawTeardrop(ctx: CanvasRenderingContext2D, x: number, y: number, color
 }
 
 /** coloured rings over a dark edge (bullseye, cross-hair): `trace` adds the shape to the path */
-function strokeMarker(ctx: CanvasRenderingContext2D, trace: () => void, color: string, w: number, edge: number, edgeCol: string) {
+function strokeMarker(ctx: CanvasRenderingContext2D, trace: () => void, color: string, w: number, edge: number, edgeCol: string, selected = false) {
   ctx.save();
   ctx.lineCap = "round";
+  if (selected) {
+    trace();
+    ctx.lineWidth = w + 2 + 2 * Math.max(0, edge) + SEL_BAND;
+    ctx.strokeStyle = SEL;
+    ctx.stroke();
+  }
   if (edge > 0) {
     trace();
     ctx.lineWidth = w + 2 + 2 * edge;
@@ -632,7 +640,6 @@ function strokeMarker(ctx: CanvasRenderingContext2D, trace: () => void, color: s
 /** two rings and a small centre dot, centred on (x, y) */
 function drawBullseye(ctx: CanvasRenderingContext2D, x: number, y: number, color: string, size: number, selected: boolean, edge: number, edgeCol: string) {
   const r = size * 0.5;
-  if (selected) selRing(ctx, { x, y }, r + 5);
   const w = Math.max(2, size * 0.12);
   strokeMarker(
     ctx,
@@ -646,6 +653,7 @@ function drawBullseye(ctx: CanvasRenderingContext2D, x: number, y: number, color
     w,
     edge,
     edgeCol,
+    selected,
   );
   // the centre: a dot just big enough to see, so the point itself stays visible
   ctx.save();
@@ -662,7 +670,6 @@ function drawBullseye(ctx: CanvasRenderingContext2D, x: number, y: number, color
 /** four arms around an open centre, centred on (x, y) */
 function drawCrosshair(ctx: CanvasRenderingContext2D, x: number, y: number, color: string, size: number, selected: boolean, edge: number, edgeCol: string) {
   const r0 = size * 0.28, r1 = size * 0.62;
-  if (selected) selRing(ctx, { x, y }, r1 + 4);
   strokeMarker(
     ctx,
     () => {
@@ -676,6 +683,7 @@ function drawCrosshair(ctx: CanvasRenderingContext2D, x: number, y: number, colo
     Math.max(2, size * 0.12),
     edge,
     edgeCol,
+    selected,
   );
 }
 
@@ -694,20 +702,18 @@ function drawArrow(ctx: CanvasRenderingContext2D, x: number, y: number, color: s
   };
   ctx.save();
   ctx.lineJoin = "round";
-  if (selected) selRing(ctx, markerGeom("arrow", { x, y }, size).head, size * 0.75);
+  const shaftW = Math.max(2.5, size * 0.15);
+  const shaft = () => {
+    ctx.beginPath();
+    ctx.moveTo(bx, by);
+    ctx.lineTo(tail.x, tail.y);
+  };
+  if (selected) {
+    selOutline(ctx, edge, [head]);
+    selOutline(ctx, edge, [shaft], shaftW + 2);
+  }
   if (edge > 0) whiteEdge(ctx, edge, [head], edgeCol);
-  strokeMarker(
-    ctx,
-    () => {
-      ctx.beginPath();
-      ctx.moveTo(bx, by);
-      ctx.lineTo(tail.x, tail.y);
-    },
-    color,
-    Math.max(2.5, size * 0.15),
-    edge,
-    edgeCol,
-  );
+  strokeMarker(ctx, shaft, color, shaftW, edge, edgeCol);
   head();
   ctx.fillStyle = color;
   ctx.fill();
@@ -740,22 +746,17 @@ export function drawPin(ctx: CanvasRenderingContext2D, x: number, y: number, col
   const needleW = Math.max(3, size * 0.22);
   ctx.save();
   ctx.lineCap = "round";
-  whiteEdge(ctx, edge, [
+  const parts = [
     () => needlePath(ctx, x, y, hx - r * 0.3, hy + r * 0.3, needleW),
     () => {
       ctx.beginPath();
       ctx.arc(hx, hy, r, 0, Math.PI * 2);
     },
-  ], edgeCol);
+  ];
+  if (selected) selOutline(ctx, edge, parts);
+  whiteEdge(ctx, edge, parts, edgeCol);
   // needle: sharp at the point (the point that counts), widening into the head
   drawNeedle(ctx, x, y, hx - r * 0.3, hy + r * 0.3, needleW);
-  if (selected) {
-    ctx.beginPath();
-    ctx.arc(hx, hy, r + 4, 0, Math.PI * 2);
-    ctx.lineWidth = 2.5;
-    ctx.strokeStyle = SEL;
-    ctx.stroke();
-  }
   const g = ctx.createRadialGradient(hx - r * 0.35, hy - r * 0.35, r * 0.1, hx, hy, r);
   g.addColorStop(0, "rgba(255,255,255,0.8)");
   g.addColorStop(0.35, color);
