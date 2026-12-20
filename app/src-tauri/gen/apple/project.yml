@@ -46,6 +46,9 @@ targets:
       properties:
         LSRequiresIPhoneOS: true
         UILaunchStoryboardName: LaunchScreen
+        # the app's Documents folder shows in Files (On My iPad ▸ Slide Viewer), for copying slides in
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
         UIStatusBarStyle: UIStatusBarStyleLightContent
         UIViewControllerBasedStatusBarAppearance: false
         UIRequiredDeviceCapabilities: [arm64, metal]

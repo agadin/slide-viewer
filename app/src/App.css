@@ -1665,11 +1665,11 @@ body.drag-sorting * {
   --ledger-h: 0px;
   position: relative;
   height: 100vh;
-  /* iPad: the page runs under the status bar and home indicator (viewport-fit=cover); keep the UI clear of
-     them. env() is 0 on the desktop. */
+  /* iPad: the page runs under the status bar and home indicator (viewport-fit=cover). Keep the top bar
+     below the status bar; the columns run on to the bottom edge, under the thin home indicator.
+     env() is 0 on the desktop. */
   box-sizing: border-box;
-  padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px)
-    env(safe-area-inset-left, 0px);
+  padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) 0 env(safe-area-inset-left, 0px);
   display: grid;
   grid-template-columns: var(--side-w) minmax(0, 1fr) var(--panel-w);
   grid-template-rows: var(--top) minmax(0, 1fr);
@@ -2170,4 +2170,9 @@ input[type="range"]::-webkit-slider-runnable-track {
 }
 .sv-panel {
   box-shadow: -6px 0 18px rgba(0, 0, 0, 0.35);
+}
+
+/* iPad: a long press opens the app's own menu (lib/longpress.ts), not the system's copy / look-up callout */
+.touch-ipad body {
+  -webkit-touch-callout: none;
 }
