@@ -73,3 +73,14 @@ test("platform: the iPad build swaps in ios.ts on its own port", () => {
   const conf = JSON.parse(fs.readFileSync(path.resolve("src-tauri/tauri.ios.conf.json"), "utf8"));
   eq([conf.build.beforeDevCommand, conf.build.devUrl], ["npm run dev:ios", "http://localhost:1438"], "tauri ios dev runs the iPad build");
 });
+
+test("platform: on the iPad, saving goes through the app's folder and the iOS save sheet", async () => {
+  // pickSavePath doesn't open the plugin's save dialog (on iOS it can't return a writable place): it
+  // returns a marked name, and the write that follows saves into Documents and then opens the sheet
+  const p = await ios.pickSavePath("/private/var/mobile/tmp/Inbox/VMS104.ndpi.ndpa", []);
+  eq(p, "ios-export:VMS104.ndpi.ndpa", "a marked name, not a path");
+  eq(await ios.pickSavePath("snap.png", []), "ios-export:snap.png", "a bare name works too");
+  const src = fs.readFileSync(path.resolve("src/lib/platform/ios.ts"), "utf8");
+  ok(/writeText[\s\S]*exportToFiles[\s\S]*writeBytes[\s\S]*exportToFiles[\s\S]*savePng[\s\S]*exportToFiles/.test(src), "text, bytes and PNG writes to a marked name all export");
+  ok(!fs.readFileSync(path.resolve("src/lib/platform/desktop.ts"), "utf8").includes("desktop-ios"), "the desktop platform never loads the iPad-only calls");
+});
