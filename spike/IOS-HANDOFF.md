@@ -24,6 +24,16 @@ Steps 1–3 below are done, step 4 in part (one slide at a time, no folders yet)
   installed" and opens Xcode. Several runtimes give simulators with the same name; it takes the first. The Simulator
   app is "Device Hub" in Xcode 27.
 
+- Signing: team 8644223FJ6 (`bundle.iOS.developmentTeam` in `tauri.ios.conf.json`, and in the Xcode project),
+  automatic signing, iPad only, iPadOS 16 or later (Vite's default build target is Safari 16). On a real iPad:
+  Developer Mode on, plug it in, `cd app && npx tauri ios dev --host` (or `npx tauri ios build`), with Xcode signed
+  in to the Apple account. A dev build loads its code from the Mac's Vite server, so stopping `tauri ios dev`
+  breaks things like the file picker (loaded on demand) in an app that is still open.
+- The iOS app icon (`gen/apple/Assets.xcassets/AppIcon.appiconset`) is made from
+  `src-tauri/icons/ios-source/icon-ios.svg` (the desktop icon without its rounded corners and margin, since iOS
+  rounds the icon itself): `rsvg-convert -w 1024 -h 1024 … -o ios.png && npx tauri icon ios.png -o <tmp>`, then
+  copy only `<tmp>/ios/*`. Running `tauri icon` without `-o` would overwrite the desktop icons.
+
 Next: folder access with security-scoped bookmarks (a small Swift plugin; the dialog plugin's `fileAccessMode:
 'scoped'` returns the original URL but never calls `startAccessingSecurityScopedResource`), so `.ndpa` files save
 next to the slides and picked files aren't copied; then the touch pass (the page scrolls a little when zooming

@@ -6,6 +6,10 @@
     "beforeBuildCommand": "npm run build:ios"
   },
   "bundle": {
-    "createUpdaterArtifacts": false
+    "createUpdaterArtifacts": false,
+    "iOS": {
+      "developmentTeam": "8644223FJ6",
+      "minimumSystemVersion": "16.0"
+    }
   }
 }

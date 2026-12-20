@@ -479,6 +479,33 @@ fn fit_to_screen<R: tauri::Runtime>(w: &tauri::WebviewWindow<R>) {
     let _ = w.center();
 }
 
+/// iPad: let the page run under the status bar and home indicator (it pads itself with
+/// env(safe-area-inset-*)), so no white strips show there, and stop the page itself from scrolling or
+/// bouncing (the viewer handles pans and zooms).
+#[cfg(target_os = "ios")]
+fn fill_screen(w: &tauri::WebviewWindow) {
+    let _ = w.with_webview(|wv| unsafe {
+        use objc2::runtime::{AnyClass, AnyObject, Bool};
+        use objc2::msg_send;
+        let view = wv.inner() as *mut AnyObject;
+        if view.is_null() {
+            return;
+        }
+        let scroll: *mut AnyObject = msg_send![view, scrollView];
+        // UIScrollViewContentInsetAdjustmentNever
+        let _: () = msg_send![scroll, setContentInsetAdjustmentBehavior: 2isize];
+        let _: () = msg_send![scroll, setBounces: Bool::NO];
+        let _: () = msg_send![scroll, setScrollEnabled: Bool::NO];
+        // the app's background (#121214) behind the page while it loads
+        if let Some(ui_color) = AnyClass::get(c"UIColor") {
+            let dark: *mut AnyObject = msg_send![ui_color, colorWithRed: 0.0706f64, green: 0.0706f64, blue: 0.0784f64, alpha: 1.0f64];
+            let _: () = msg_send![view, setOpaque: Bool::NO];
+            let _: () = msg_send![view, setBackgroundColor: dark];
+            let _: () = msg_send![scroll, setBackgroundColor: dark];
+        }
+    });
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let registry = Arc::new(SlideRegistry::default());
@@ -523,6 +550,10 @@ pub fn run() {
                     fit_to_screen(&w);
                 }
                 app.set_menu(build_menu(app.handle())?)?;
+            }
+            #[cfg(target_os = "ios")]
+            if let Some(w) = app.get_webview_window("main") {
+                fill_screen(&w);
             }
             // ==== formats: backend caches (plain-image disk pyramids, CZI attachments) ====
             if let Ok(d) = app_dir(app.handle(), true) {

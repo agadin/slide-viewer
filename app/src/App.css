@@ -879,8 +879,8 @@ button.phead:hover:not(:disabled) {
   background: linear-gradient(160deg, #2a2a2f, #1c1c20);
 }
 .prefs-modal {
-  width: 920px;
-  height: 680px;
+  width: min(920px, calc(100vw - 32px));
+  height: min(680px, calc(100vh - 32px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px)));
   padding: 0;
   display: flex;
   flex-direction: column;
@@ -894,6 +894,23 @@ button.phead:hover:not(:disabled) {
   justify-content: center;
   border-bottom: 1px solid var(--sep);
   font-weight: 600;
+}
+/* the modal's close button, at the right end of its title bar */
+.win-title {
+  position: relative;
+}
+.win-close {
+  position: absolute;
+  right: 8px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border-radius: 999px;
+  font-size: calc(18px * var(--ts, 1));
+  line-height: 1;
+  color: var(--tx-2);
 }
 .prefs {
   flex: 1;
@@ -1172,7 +1189,7 @@ body.drag-sorting * {
 .help-panel {
   position: fixed;
   z-index: 80;
-  top: 44px;
+  top: calc(44px + env(safe-area-inset-top, 0px));
   right: 16px;
   width: 340px;
   max-height: min(640px, calc(100vh - 60px));
@@ -1648,6 +1665,11 @@ body.drag-sorting * {
   --ledger-h: 0px;
   position: relative;
   height: 100vh;
+  /* iPad: the page runs under the status bar and home indicator (viewport-fit=cover); keep the UI clear of
+     them. env() is 0 on the desktop. */
+  box-sizing: border-box;
+  padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px)
+    env(safe-area-inset-left, 0px);
   display: grid;
   grid-template-columns: var(--side-w) minmax(0, 1fr) var(--panel-w);
   grid-template-rows: var(--top) minmax(0, 1fr);

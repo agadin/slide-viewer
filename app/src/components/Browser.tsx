@@ -6,7 +6,7 @@
  * Owner: browser (CONTRACTS.md). Logic: lib/browser.ts; thumbnails: lib/thumbs.ts.
  */
 import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type RefObject } from "react";
-import { basename, isMac, platform, revealFile, supportedExtensions } from "../lib/backend";
+import { basename, inRealApp, isMac, platform, revealFile, supportedExtensions } from "../lib/backend";
 import {
   allDirs,
   buildRows,
@@ -640,8 +640,9 @@ async function openSingleFile() {
       void useStore.getState().openSlide(p);
       if (useSettings.getState().s.browser.hideOnOpenFile) useStore.getState().setUi({ sidebarOpen: false });
     }
-  } catch {
-    /* not in the app */
+  } catch (e) {
+    // outside the app there's no picker; inside it, say what went wrong rather than doing nothing
+    if (inRealApp()) useStore.getState().setUi({ toast: { text: `Couldn't open the file picker: ${String(e)}`, kind: "error" } });
   }
 }
 

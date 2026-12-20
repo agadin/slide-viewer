@@ -2,7 +2,10 @@
  * What the page can see about where it runs, without importing any host package (safe in every build).
  */
 const ua = typeof navigator !== "undefined" ? navigator.userAgent : "";
-export const isMac = ua.includes("Mac");
+/** an iPad: iPadOS reports a Mac user agent, but a Mac has no multi-touch screen */
+export const isIPad = /iPad/.test(ua) || (ua.includes("Mac") && typeof navigator !== "undefined" && navigator.maxTouchPoints > 1);
+/** macOS (not an iPad): Mac-style shortcuts, and the window's traffic lights over the top bar */
+export const isMac = ua.includes("Mac") && !isIPad;
 export const isWindows = ua.includes("Windows");
 /** running inside the desktop app's window (read once at load) */
 export const hasTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
