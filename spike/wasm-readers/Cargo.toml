@@ -1,0 +1,22 @@
+# Spike (not shipped): do the desktop slide readers compile for the browser (wasm32-unknown-unknown)?
+# Builds app/src-tauri/src/source + slide.rs as they are, without Tauri.
+[package]
+name = "wasm-readers-spike"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+libloading = "0.9.0"
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "bmp", "webp", "tiff"] }
+tiff = "0.11"
+hayro-jpeg2000 = { version = "0.5", default-features = false, features = ["std", "simd"] }
+cfb = "0.14"
+flate2 = "1"
+
+[workspace]
