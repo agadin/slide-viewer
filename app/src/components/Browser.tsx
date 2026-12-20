@@ -653,7 +653,7 @@ function BrowserEmpty() {
     return (
       <div className="br-empty">
         <h3>Open a slide</h3>
-        <p className="muted small">Pick a slide (.ndpi, .svs, …) in Files. It opens on its own; browsing a whole folder of slides comes later.</p>
+        <p className="muted small">An NDPI or SVS from Files.</p>
         {platform.can.openFile && (
           <button className="btn light" onClick={() => void openSingleFile()}>
             Open a Slide…
