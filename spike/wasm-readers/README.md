@@ -22,6 +22,28 @@ slide file in the browser, by running the desktop's Rust readers as WebAssembly?
   a course slide (VMS104, 43648×22016) and CMU-1 whole: overview 43–125 ms, a 512 px full-resolution region
   11–20 ms, both correct.
 
+## iPad test page (step 2 of the spike)
+
+`build.rs` now copies `app/src-tauri/src/source` + `slide.rs` into `gen/` with the changes applied, so `app/`
+never changes. `src/vfs.rs` reads the picked browser file through the page's `js_read` import (an ordinary
+file natively). `src/svs.rs` is a pure-Rust Aperio SVS reader (JPEG YCbCr/RGB, JPEG 2000 33003/33005) on
+`bif.rs`'s TIFF parser, and `ndpi.rs` is patched to read whole single-plane NDPI. `src/abi.rs` is the plain C
+interface the page's workers call. Against OpenSlide on the same 512 px regions (`examples/render.rs`,
+`examples/diff.rs`, and the app's `examples/inspect.rs`):
+
+| file | mean / max difference |
+|---|---|
+| VMS104.ndpi (course slide) | 0 / 0 |
+| CMU-1-Small-Region.svs (JPEG RGB) | 0 / 0 |
+| CMU-1-JP2K-33005.svs (JPEG 2000 RGB) | 0 / 1 |
+| JP2K-33003-1.svs (JPEG 2000 YCbCr) | 0.4 / 19 (colour-transform rounding) |
+
+`spike/ipad-test`: `./build.sh`, then `./serve.sh` (serves on the LAN; open the printed URL on the iPad). The
+page opens an .ndpi or .svs from Files and decodes it in 4 workers (SIMD build when the browser supports it).
+It shows the slide in OpenSeadragon, runs a speed test on new full-resolution tissue tiles, and gives a JSON
+report to copy. In WebKit with iPad emulation (on a Mac) VMS104 opened in 21 ms, overview 0.4 s, 14 ms per
+tile on one worker and about 170 tiles/s on four, with no errors on any of the four test files.
+
 ## What a real version needs
 
 1. A file layer for the readers: `read_at` backed by the browser `File` (`File.slice` + `FileReaderSync` in a
@@ -38,14 +60,13 @@ slide file in the browser, by running the desktop's Rust readers as WebAssembly?
 
 ## Reproduce
 
+The first step (every format under Node's WASI, with `readers-wasm.patch`) is in commit e2183e0; build.rs
+replaced the patch. Now:
+
 ```sh
-rustup target add wasm32-unknown-unknown wasm32-wasip1 --toolchain 1.92
 cd spike/wasm-readers
-cargo check --target wasm32-unknown-unknown          # the 8 errors, against app/ as it is
-# then, in a scratch copy of app/src-tauri/src with readers-wasm.patch applied:
-cargo build --release --target wasm32-wasip1 --bin probe --bin ndpi
-node --no-warnings run.mjs target/wasm32-wasip1/release/probe.wasm <slide dir> <cache dir> <out dir> <files…>
+cargo run --release --example render -- <out dir> <slide.ndpi|slide.svs>…   # natively, overview + crop
+cd ../ipad-test && ./build.sh && ./serve.sh
 ```
 
-`run.mjs` maps `<slide dir>` to `/data`, and the probes write overview PNGs to `<out dir>`. Never point
-`<out dir>` at course material, and never commit slides or their PNGs.
+Never commit slides or the PNGs made from them.
