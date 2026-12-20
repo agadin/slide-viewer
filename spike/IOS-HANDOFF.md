@@ -4,6 +4,32 @@ Written 2026-12-20 for a new Claude Code session. Read this, then `CLAUDE.md` an
 still apply: NDPA compatibility first, PRs into `main` only, never modify `../micro-speed-grader`, never commit
 `test-data/` or course slides, never run releases, make keys or push tags unless asked).
 
+## Status (branch `ios/start`, 2026-12-20)
+
+Steps 1–3 below are done, step 4 in part (one slide at a time, no folders yet):
+
+- `source/ndpi_source.rs` and `source/svs.rs` are real backends, registered **only on iOS** (`backends_for`); the
+  desktop keeps OpenSlide first. `compare_tests.rs` (ignored) checks them against OpenSlide: same size, mpp,
+  Hamamatsu offsets and focal planes, tile mean difference < 1 at every level (95 course NDPIs, 2 SVS).
+  `BACKEND=ndpi|svs|openslide cargo run --example inspect` + `examples/diff.rs` compare by eye.
+- OpenSlide, libCZI and `libloading` are off for `target_os = "ios"`; menu, window sizing, updater and
+  process plugins are `cfg(desktop)`; the updater permissions moved to `capabilities/desktop.json`.
+- `src/lib/platform/ios.ts` (VITE_TARGET=ios, `npm run dev:ios` on port 1438, `tauri.ios.conf.json`): no folders,
+  Finder, menu, separate windows or updater. The Files picker opens without type filters (with them the dialog
+  plugin shows the Photos picker). Picked files are **copies** in the app's tmp Inbox, so annotations go to the
+  app data folder (`annotation_paths` on iOS) until folder access exists.
+- Running it: `npx tauri ios init` makes `app/src-tauri/gen/apple`. With Xcode 27.2 and only the iOS 26 simulator
+  runtime, `tauri ios dev` stops at "Simulator SDK 27.2 is not installed" and opens Xcode, but keeps running;
+  while it runs, build from the shell:
+  `xcodebuild -project app/src-tauri/gen/apple/app.xcodeproj -scheme app_iOS -configuration debug -sdk iphonesimulator -destination 'platform=iOS Simulator,name=iPad Pro 13-inch (M5)' ARCHS=arm64 build`,
+  then `xcrun simctl install booted <…/Slide Viewer.app>` and `xcrun simctl launch booted edu.rice.slideviewer`.
+  (Or install the 27.2 simulator runtime in Xcode.) The Simulator app is "Device Hub" in Xcode 27.
+
+Next: folder access with security-scoped bookmarks (a small Swift plugin; the dialog plugin's `fileAccessMode:
+'scoped'` returns the original URL but never calls `startAccessingSecurityScopedResource`), so `.ndpa` files save
+next to the slides and picked files aren't copied; then the touch pass (the page scrolls a little when zooming
+with a double-tap, hover/right-click/keyboard-only features).
+
 ## Where things stand
 
 - **The app:** Tauri 2 + React 19 + TypeScript + OpenSeadragon 6, with a Rust backend (`app/src-tauri`).

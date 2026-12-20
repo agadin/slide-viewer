@@ -170,9 +170,13 @@ fn annotation_paths(app: tauri::AppHandle, slide_path: String) -> Result<Annotat
     let primary = files::primary_annotation_path(&slide_path);
     let fallback = files::fallback_annotation_path(&app_dir(&app, false)?.join("annotations"), &slide_path);
     let dir = Path::new(&slide_path).parent().unwrap_or(Path::new("."));
+    // iOS, for now: a slide picked in Files is a copy in the app's temporary folder, which the system
+    // clears, so its annotations go to the app data folder. Saving next to the original needs folder
+    // access (security-scoped bookmarks), the next step.
+    let picked_copy = cfg!(target_os = "ios");
     Ok(AnnotationPaths {
         primary_exists: Path::new(&primary).exists(),
-        primary_writable: files::dir_writable(dir),
+        primary_writable: !picked_copy && files::dir_writable(dir),
         fallback_exists: Path::new(&fallback).exists(),
         primary,
         fallback,

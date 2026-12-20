@@ -69,7 +69,7 @@ export interface StoredAnnotation {
 
 export interface Platform {
   /** which build this is; for diagnostics only, use `can` for behaviour */
-  readonly target: "desktop" | "web";
+  readonly target: "desktop" | "web" | "ios";
   readonly can: Capabilities;
   /**
    * A fixed slide library the host provides (the web build's catalog), as a folder path for `scanFolder`.

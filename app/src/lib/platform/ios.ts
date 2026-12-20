@@ -1,0 +1,44 @@
+/**
+ * The iPad app (Tauri 2 for iOS): the same Rust commands as the desktop, so it reuses `desktop.ts` and only
+ * changes what iOS can't do. `index.ts` picks it when VITE_TARGET=ios (vite.config.ts, `npm run dev:ios`,
+ * which `tauri ios dev` runs through tauri.ios.conf.json). No Tauri imports here: they stay in desktop*.ts.
+ *
+ * For now (see docs/help and the PR that added this):
+ * - one slide at a time from the Files picker. The picker hands over a copy in the app's temporary folder,
+ *   so the slide's annotations are saved in the app's own folder (annotation_paths on iOS), not next to it;
+ * - no folder browsing (that needs security-scoped bookmarks to list a folder and write .ndpa files there);
+ * - no menu bar, separate windows, Finder or updater (updates come through the App Store / TestFlight).
+ */
+import { platform as desktop } from "./desktop";
+import { hasTauri } from "./env";
+import type { Platform } from "./types";
+
+/** The picker gives a file URL on iOS ("file:///private/var/…/VMS104.ndpi"); the commands take a path. */
+export function pickedPath(p: string): string {
+  if (!p.startsWith("file://")) return p;
+  return decodeURIComponent(p.slice("file://".length).replace(/^localhost(?=\/)/, ""));
+}
+
+export const platform: Platform = {
+  ...desktop,
+  target: "ios",
+  can: {
+    ...desktop.can,
+    openFolder: false,
+    openFile: hasTauri,
+    saveToDisk: hasTauri,
+    revealFile: false,
+    nativeMenu: false,
+    preferencesWindow: false,
+    helpWindow: false,
+    updater: false,
+  },
+  // no type filters: the dialog plugin shows the Photos picker when the filters hold image types (.jpg, .tif)
+  // and no type with a MIME type of another kind, which .ndpi and .svs don't have; without filters it shows
+  // Files with every file, and opening a file the app can't read says so
+  pickFile: async ({ title }) => {
+    const p = await desktop.pickFile({ title });
+    return p ? pickedPath(p) : null;
+  },
+  pickFolder: async () => null,
+};

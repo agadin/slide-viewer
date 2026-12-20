@@ -647,6 +647,20 @@ async function openSingleFile() {
 
 function BrowserEmpty() {
   const error = useStore((s) => s.browser.error);
+  // no folders and no fixed library (the iPad app, for now): one slide at a time from the file picker
+  if (!platform.can.openFolder && !platform.library)
+    return (
+      <div className="br-empty">
+        <h3>Open a slide</h3>
+        <p className="muted small">Pick a slide (.ndpi, .svs, …) in Files. It opens on its own; browsing a whole folder of slides comes later.</p>
+        {platform.can.openFile && (
+          <button className="btn light" onClick={() => void openSingleFile()}>
+            Open a Slide…
+          </button>
+        )}
+        {error && <p className="warn small">{error}</p>}
+      </div>
+    );
   if (!platform.can.openFolder)
     return (
       <div className="br-empty">

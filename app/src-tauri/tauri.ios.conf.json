@@ -1,0 +1,11 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "build": {
+    "beforeDevCommand": "npm run dev:ios",
+    "devUrl": "http://localhost:1438",
+    "beforeBuildCommand": "npm run build:ios"
+  },
+  "bundle": {
+    "createUpdaterArtifacts": false
+  }
+}
