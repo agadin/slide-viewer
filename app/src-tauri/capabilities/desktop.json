@@ -1,0 +1,14 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "desktop",
+  "description": "Main window, desktop only: app updates (the updater and process plugins aren't built for iOS)",
+  "platforms": ["macOS", "windows", "linux"],
+  "windows": [
+    "main",
+    "preferences"
+  ],
+  "permissions": [
+    "updater:default",
+    "process:allow-restart"
+  ]
+}

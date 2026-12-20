@@ -5,6 +5,8 @@
 
 pub mod files;
 pub mod scan;
+// OpenSlide FFI (dlopen): not on iOS, see source/mod.rs
+#[cfg(not(target_os = "ios"))]
 pub mod slide;
 pub mod source;
 pub mod tiles;
@@ -16,6 +18,7 @@ use std::sync::Arc;
 use serde::Serialize;
 use source::{SlideInfo, SlideRegistry, ZPlane};
 use tauri::http::{Response, StatusCode};
+#[cfg(desktop)]
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::{Emitter, Manager};
 
@@ -273,7 +276,8 @@ fn open_preferences<R: tauri::Runtime>(app: tauri::AppHandle<R>) -> Result<(), S
     })
 }
 
-/// Bring a secondary window to the front, or create it. When it's already open and `reload`
+/// Bring a secondary window to the front, or create it. Desktop only: on iOS the app is one window
+/// (the frontend opens Preferences and Help in the page, `can.preferencesWindow` / `helpWindow`). When it's already open and `reload`
 /// is set, it navigates to `url` (e.g. a different help topic).
 fn show_window<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
@@ -282,10 +286,14 @@ fn show_window<R: tauri::Runtime>(
     reload: bool,
     build: impl FnOnce(tauri::WebviewWindowBuilder<'_, R, tauri::AppHandle<R>>) -> tauri::WebviewWindowBuilder<'_, R, tauri::AppHandle<R>>,
 ) -> Result<(), String> {
+    if cfg!(mobile) {
+        return Err("no separate windows on this device".into());
+    }
     if let Some(w) = app.get_webview_window(label) {
         if reload {
             let _ = w.eval(format!("location.replace({url:?})"));
         }
+        #[cfg(desktop)]
         let _ = w.unminimize();
         let _ = w.show();
         return w.set_focus().map_err(|e| e.to_string());
@@ -347,6 +355,7 @@ fn tile_response(reg: &SlideRegistry, uri_path: &str) -> Response<Vec<u8>> {
 // ------------------------------------------------------------------ menu
 
 /// Menu item ids the frontend receives as the "menu" event payload (CONTRACTS.md).
+#[cfg(desktop)]
 const MENU_EVENTS: &[&str] = &[
     "open_folder",
     "open_file",
@@ -365,6 +374,7 @@ const MENU_EVENTS: &[&str] = &[
     "next_slide",
 ];
 
+#[cfg(desktop)]
 /// Native menu bar. On macOS the first submenu is the app menu; on Windows it shows as a File menu.
 fn build_menu<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> tauri::Result<Menu<R>> {
     let item = |id: &str, label: &str, accel: Option<&str>| MenuItem::with_id(app, id, label, true, accel);
@@ -450,7 +460,7 @@ fn build_menu<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> tauri::Result<Men
     return Menu::with_items(app, &[&file_menu, &edit_menu, &view_menu, &window_menu, &help_menu]);
 }
 
-#[cfg_attr(mobile, tauri::mobile_entry_point)]
+#[cfg(desktop)]
 /// Open the main window at most of the screen (about 90% wide, 88% tall, centred) instead of
 /// the small fixed size in tauri.conf.json, so a slide gets the room on any monitor.
 fn fit_to_screen<R: tauri::Runtime>(w: &tauri::WebviewWindow<R>) {
@@ -465,35 +475,16 @@ fn fit_to_screen<R: tauri::Runtime>(w: &tauri::WebviewWindow<R>) {
     let _ = w.center();
 }
 
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let registry = Arc::new(SlideRegistry::default());
     let reg_for_protocol = registry.clone();
-    tauri::Builder::default()
-        .plugin(tauri_plugin_opener::init())
-        .plugin(tauri_plugin_dialog::init())
+    let builder = tauri::Builder::default().plugin(tauri_plugin_opener::init()).plugin(tauri_plugin_dialog::init());
+    // desktop: app updates and the native menu bar (iOS has neither: no updater or process plugin)
+    #[cfg(desktop)]
+    let builder = builder
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
-        .manage(registry)
-        .register_asynchronous_uri_scheme_protocol("slide", move |_ctx, request, responder| {
-            let reg = reg_for_protocol.clone();
-            let path = request.uri().path().to_string();
-            tauri::async_runtime::spawn_blocking(move || {
-                responder.respond(tile_response(&reg, &path));
-            });
-        })
-        .setup(|app| {
-            if let Some(w) = app.get_webview_window("main") {
-                let _ = w.set_title("Slide Viewer");
-                fit_to_screen(&w);
-            }
-            app.set_menu(build_menu(app.handle())?)?;
-            // ==== formats: backend caches (plain-image disk pyramids, CZI attachments) ====
-            if let Ok(d) = app_dir(app.handle(), true) {
-                source::cache::set_cache_dir(d);
-            }
-            // ==== end formats ====
-            Ok(())
-        })
         .on_menu_event(|app, event| {
             let id = event.id().as_ref();
             if id == "close_window" {
@@ -510,6 +501,31 @@ pub fn run() {
                 // only the main window acts on menu events
                 let _ = app.emit_to("main", "menu", id);
             }
+        });
+    builder
+        .manage(registry)
+        .register_asynchronous_uri_scheme_protocol("slide", move |_ctx, request, responder| {
+            let reg = reg_for_protocol.clone();
+            let path = request.uri().path().to_string();
+            tauri::async_runtime::spawn_blocking(move || {
+                responder.respond(tile_response(&reg, &path));
+            });
+        })
+        .setup(|app| {
+            #[cfg(desktop)]
+            {
+                if let Some(w) = app.get_webview_window("main") {
+                    let _ = w.set_title("Slide Viewer");
+                    fit_to_screen(&w);
+                }
+                app.set_menu(build_menu(app.handle())?)?;
+            }
+            // ==== formats: backend caches (plain-image disk pyramids, CZI attachments) ====
+            if let Ok(d) = app_dir(app.handle(), true) {
+                source::cache::set_cache_dir(d);
+            }
+            // ==== end formats ====
+            Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             // slides (formats)

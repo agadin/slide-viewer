@@ -7,16 +7,24 @@
 pub mod bif;
 pub mod scn;
 pub mod cache;
+// libCZI and OpenSlide are loaded at run time (dlopen); iOS can't load unbundled libraries, so there the
+// pure-Rust readers (ndpi_source, svs and the rest) are all there is
+#[cfg(not(target_os = "ios"))]
 pub mod czi;
 pub mod lif;
 pub mod nd2;
 pub mod ndpi;
+pub mod ndpi_source;
 pub mod oir;
+#[cfg(not(target_os = "ios"))]
 pub mod openslide;
 pub mod plain;
 pub mod pyramid;
+pub mod svs;
 pub mod vsi;
 pub mod zvi;
+#[cfg(all(test, not(target_os = "ios")))]
+mod compare_tests;
 
 use std::collections::HashMap;
 use std::io::Cursor;
@@ -388,7 +396,14 @@ pub enum Backend {
     Lif,
     Oir,
     Nd2,
+    /// Hamamatsu .ndpi without OpenSlide (ndpi_source.rs): iOS only
+    Ndpi,
+    /// Aperio .svs without OpenSlide (svs.rs): iOS only
+    Svs,
 }
+
+/// Whether OpenSlide and libCZI can be loaded on this platform (not on iOS).
+pub const HAS_NATIVE_LIBS: bool = !cfg!(target_os = "ios");
 
 fn lower_name(path: &str) -> String {
     Path::new(path).file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default()
@@ -399,7 +414,7 @@ pub fn backends_for(path: &str) -> Vec<Backend> {
     let n = lower_name(path);
     let has = |exts: &[&str]| exts.iter().any(|e| n.ends_with(e));
     let mut v = Vec::new();
-    if has(CZI_EXTS) {
+    if HAS_NATIVE_LIBS && has(CZI_EXTS) {
         v.push(Backend::Czi);
     }
     if has(VSI_EXTS) {
@@ -417,8 +432,14 @@ pub fn backends_for(path: &str) -> Vec<Backend> {
     if has(ND2_EXTS) {
         v.push(Backend::Nd2);
     }
-    if has(OPENSLIDE_EXTS) {
+    if HAS_NATIVE_LIBS && has(OPENSLIDE_EXTS) {
         v.push(Backend::OpenSlide);
+    }
+    if !HAS_NATIVE_LIBS && n.ends_with(".ndpi") {
+        v.push(Backend::Ndpi);
+    }
+    if !HAS_NATIVE_LIBS && n.ends_with(".svs") {
+        v.push(Backend::Svs);
     }
     if has(BIF_EXTS) {
         v.push(Backend::Bif);
@@ -433,8 +454,20 @@ pub fn backends_for(path: &str) -> Vec<Backend> {
 }
 
 /// Every extension the app opens (for the folder scan and file dialogs), lower-case with the dot.
+/// Only those a backend on this platform reads (on iOS, not the OpenSlide-only and .czi ones).
 pub fn supported_extensions() -> Vec<String> {
-    let mut v: Vec<String> = OPENSLIDE_EXTS.iter().chain(PLAIN_EXTS).chain(CZI_EXTS).chain(VSI_EXTS).chain(ZVI_EXTS).chain(LIF_EXTS).chain(OIR_EXTS).chain(ND2_EXTS).map(|s| s.to_string()).collect();
+    let mut v: Vec<String> = OPENSLIDE_EXTS
+        .iter()
+        .chain(PLAIN_EXTS)
+        .chain(CZI_EXTS)
+        .chain(VSI_EXTS)
+        .chain(ZVI_EXTS)
+        .chain(LIF_EXTS)
+        .chain(OIR_EXTS)
+        .chain(ND2_EXTS)
+        .filter(|e| !backends_for(&format!("x{e}")).is_empty())
+        .map(|s| s.to_string())
+        .collect();
     v.sort();
     v.dedup();
     v
@@ -453,10 +486,28 @@ pub fn open_source(path: &str, series: u32) -> Result<Arc<dyn SlideSource>, Stri
     }
     let mut errs = Vec::new();
     for b in backends {
-        let r: Result<Arc<dyn SlideSource>, String> = match b {
+        match open_with(path, series, b) {
+            // every backend gets the shared tile LRU (cache.rs)
+            Ok(s) => return Ok(Arc::new(cache::CachedSource::new(s))),
+            Err(e) => errs.push(e),
+        }
+    }
+    Err(errs.join("; "))
+}
+
+/// Open a file with one given backend, without the tile cache (`open_source` adds it). For comparing
+/// backends on the same file (examples/inspect.rs `BACKEND=`, the reader tests).
+pub fn open_with(path: &str, series: u32, b: Backend) -> Result<Arc<dyn SlideSource>, String> {
+    Ok(match b {
+            #[cfg(not(target_os = "ios"))]
             Backend::OpenSlide => openslide::OpenSlideSource::open(path).map(|s| Arc::new(s) as Arc<dyn SlideSource>),
-            Backend::Plain => plain::PlainSource::open(path).map(|s| Arc::new(s) as Arc<dyn SlideSource>),
+            #[cfg(not(target_os = "ios"))]
             Backend::Czi => czi::CziSource::open(path).map(|s| Arc::new(s) as Arc<dyn SlideSource>),
+            #[cfg(target_os = "ios")]
+            Backend::OpenSlide | Backend::Czi => Err(format!("{b:?} is not available on this device")),
+            Backend::Ndpi => ndpi_source::NdpiSource::open(path).map(|s| Arc::new(s) as Arc<dyn SlideSource>),
+            Backend::Svs => svs::SvsSource::open(path).map(|s| Arc::new(s) as Arc<dyn SlideSource>),
+            Backend::Plain => plain::PlainSource::open(path).map(|s| Arc::new(s) as Arc<dyn SlideSource>),
             Backend::Bif => bif::BifSource::open(path).map(|s| Arc::new(s) as Arc<dyn SlideSource>),
             Backend::Scn => scn::ScnSource::open(path).map(|s| Arc::new(s) as Arc<dyn SlideSource>),
             Backend::Vsi => vsi::VsiSource::open(path).map(|s| Arc::new(s) as Arc<dyn SlideSource>),
@@ -464,14 +515,7 @@ pub fn open_source(path: &str, series: u32) -> Result<Arc<dyn SlideSource>, Stri
             Backend::Lif => lif::LifSource::open_series(path, series).map(|s| Arc::new(s) as Arc<dyn SlideSource>),
             Backend::Oir => oir::OirSource::open(path).map(|s| Arc::new(s) as Arc<dyn SlideSource>),
             Backend::Nd2 => nd2::Nd2Source::open_series(path, series).map(|s| Arc::new(s) as Arc<dyn SlideSource>),
-        };
-        match r {
-            // every backend gets the shared tile LRU (cache.rs)
-            Ok(s) => return Ok(Arc::new(cache::CachedSource::new(s))),
-            Err(e) => errs.push(e),
-        }
-    }
-    Err(errs.join("; "))
+    }?)
 }
 
 /// "unsupported" error used by stub backends and stub commands.
@@ -629,7 +673,9 @@ mod tests {
 
     #[test]
     fn backend_choice() {
+        // desktop: OpenSlide first (the pure-Rust Ndpi/Svs readers are only for iOS)
         assert_eq!(backends_for("/a/VMS104.ndpi"), vec![Backend::OpenSlide]);
+        assert_eq!(backends_for("/a/CMU-1.SVS"), vec![Backend::OpenSlide]);
         assert_eq!(backends_for("/a/x.TIFF"), vec![Backend::OpenSlide, Backend::Plain]);
         assert_eq!(backends_for("x.png"), vec![Backend::Plain]);
         assert_eq!(backends_for("x.czi"), vec![Backend::Czi]);
