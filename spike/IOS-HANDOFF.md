@@ -18,12 +18,11 @@ Steps 1–3 below are done, step 4 in part (one slide at a time, no folders yet)
   Finder, menu, separate windows or updater. The Files picker opens without type filters (with them the dialog
   plugin shows the Photos picker). Picked files are **copies** in the app's tmp Inbox, so annotations go to the
   app data folder (`annotation_paths` on iOS) until folder access exists.
-- Running it: `npx tauri ios init` makes `app/src-tauri/gen/apple`. With Xcode 27.2 and only the iOS 26 simulator
-  runtime, `tauri ios dev` stops at "Simulator SDK 27.2 is not installed" and opens Xcode, but keeps running;
-  while it runs, build from the shell:
-  `xcodebuild -project app/src-tauri/gen/apple/app.xcodeproj -scheme app_iOS -configuration debug -sdk iphonesimulator -destination 'platform=iOS Simulator,name=iPad Pro 13-inch (M5)' ARCHS=arm64 build`,
-  then `xcrun simctl install booted <…/Slide Viewer.app>` and `xcrun simctl launch booted edu.rice.slideviewer`.
-  (Or install the 27.2 simulator runtime in Xcode.) The Simulator app is "Device Hub" in Xcode 27.
+- Running it: `npx tauri ios init` made `app/src-tauri/gen/apple` (committed), then
+  `cd app && npx tauri ios dev "iPad Pro 13-inch (M5)"`. The Tauri CLI needs a simulator runtime matching the Xcode
+  SDK (Xcode 27.2 → `xcodebuild -downloadPlatform iOS`, 8.3 GB); without it, it stops at "Simulator SDK 27.2 is not
+  installed" and opens Xcode. Several runtimes give simulators with the same name; it takes the first. The Simulator
+  app is "Device Hub" in Xcode 27.
 
 Next: folder access with security-scoped bookmarks (a small Swift plugin; the dialog plugin's `fileAccessMode:
 'scoped'` returns the original URL but never calls `startAccessingSecurityScopedResource`), so `.ndpa` files save
