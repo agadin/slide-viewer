@@ -104,6 +104,35 @@ pub fn fallback_annotation_path(fallback_dir: &Path, slide_path: &str) -> String
         .to_string()
 }
 
+/// iPad: where a picked slide's annotations go. The picker hands over a copy in the app's temporary folder,
+/// and the app's folders move whenever the app is updated, so the folder can't be part of the key (as it is
+/// in fallback_annotation_path): `<fallback_dir>/picked/<slide file name>.ndpa`. Two picked slides with the
+/// same file name share it, which the course's unique VMS names make unlikely.
+///
+/// If there is none yet, the newest `<fallback_dir>/<any>/<name>.ndpa` (from builds that keyed by folder) is
+/// copied in first, so annotations made before this change come back. The old files are left alone.
+pub fn picked_annotation_path(fallback_dir: &Path, slide_path: &str) -> String {
+    let name = Path::new(slide_path).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "slide".into());
+    let file = format!("{name}.ndpa");
+    let target = fallback_dir.join("picked").join(&file);
+    if !target.exists() {
+        let newest = std::fs::read_dir(fallback_dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| e.file_name() != "picked")
+            .map(|e| e.path().join(&file))
+            .filter_map(|p| std::fs::metadata(&p).and_then(|m| m.modified()).ok().map(|t| (t, p)))
+            .max_by_key(|(t, _)| *t);
+        if let Some((_, old)) = newest {
+            if std::fs::create_dir_all(fallback_dir.join("picked")).is_ok() {
+                let _ = std::fs::copy(&old, &target);
+            }
+        }
+    }
+    target.to_string_lossy().to_string()
+}
+
 /// Decode a percent-encoded header value (the frontend sends paths with encodeURIComponent).
 pub fn percent_decode(s: &str) -> Result<String, String> {
     let b = s.as_bytes();
@@ -124,6 +153,37 @@ pub fn percent_decode(s: &str) -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn picked_annotations_survive_the_app_moving() {
+        let dir = std::env::temp_dir().join(format!("sv-picked-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let ann = dir.join("annotations");
+        // two earlier builds, each keyed by the (moving) temporary folder
+        std::fs::create_dir_all(ann.join("aaaa")).unwrap();
+        std::fs::create_dir_all(ann.join("bbbb")).unwrap();
+        std::fs::write(ann.join("aaaa/VMS104.ndpi.ndpa"), "old").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::write(ann.join("bbbb/VMS104.ndpi.ndpa"), "newer").unwrap();
+        std::fs::write(ann.join("bbbb/VMS105.ndpi.ndpa.bak"), "backup only").unwrap();
+
+        let p = picked_annotation_path(&ann, "/private/var/mobile/Containers/Data/Application/X/tmp/Inbox/VMS104.ndpi");
+        assert_eq!(p, ann.join("picked/VMS104.ndpi.ndpa").to_string_lossy());
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "newer", "the newest earlier file is brought over");
+        assert!(ann.join("aaaa/VMS104.ndpi.ndpa").exists(), "old files are left alone");
+
+        // the app moved again: same file name, same place
+        std::fs::write(&p, "edited").unwrap();
+        let q = picked_annotation_path(&ann, "/private/var/mobile/Containers/Data/Application/Y/tmp/Inbox/VMS104.ndpi");
+        assert_eq!(q, p);
+        assert_eq!(std::fs::read_to_string(&q).unwrap(), "edited", "an existing picked file is never replaced");
+
+        // nothing earlier: just the path, no file
+        let r = picked_annotation_path(&ann, "/x/VMS105.ndpi");
+        assert!(!Path::new(&r).exists(), "a .bak alone isn't brought over");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     use super::*;
 
     #[test]
