@@ -305,6 +305,7 @@
   color: var(--tx-1);
   font: inherit;
   text-align: left;
+  justify-content: flex-start;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
