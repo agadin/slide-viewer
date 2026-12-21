@@ -496,6 +496,18 @@ fn keep_picked_slide(app: tauri::AppHandle, path: String) -> Result<String, Stri
     files::keep_picked(Path::new(&path), &docs).map(|p| p.to_string_lossy().to_string()).map_err(|e| e.to_string())
 }
 
+/// iPad / iPhone: the bundled sample slide (samples/README.md), copied into the app's own folder the first
+/// time so it opens like any picked slide and its pins and shapes are saved next to it.
+#[tauri::command]
+fn sample_slide(app: tauri::AppHandle) -> Result<String, String> {
+    let src = app
+        .path()
+        .resolve("samples/CMU-1-Small-Region.svs", tauri::path::BaseDirectory::Resource)
+        .map_err(|e: tauri::Error| e.to_string())?;
+    let docs = app.path().document_dir().map_err(|e: tauri::Error| e.to_string())?;
+    files::copy_sample(&src, &docs.join("Sample - CMU-1-Small-Region.svs")).map(|p: std::path::PathBuf| p.to_string_lossy().to_string()).map_err(|e: std::io::Error| e.to_string())
+}
+
 /// iPad: let the page run under the status bar and home indicator (it pads itself with
 /// env(safe-area-inset-*)), so no white strips show there, and stop the page itself from scrolling or
 /// bouncing (the viewer handles pans and zooms).
@@ -521,6 +533,38 @@ fn fill_screen(w: &tauri::WebviewWindow) {
             let _: () = msg_send![scroll, setBackgroundColor: dark];
         }
     });
+}
+
+/// iPad and iPhone: put the web view's own scroll view back at the top left, unzoomed. Focusing a text field
+/// makes WebKit zoom in and move it to show the field (even with scrolling turned off, see fill_screen), and nothing moves it
+/// back when the keyboard closes, so the page stayed shifted up and sideways. lib/keepinplace.ts calls
+/// this then. Elsewhere it does nothing.
+#[tauri::command]
+fn reset_page_scroll(window: tauri::WebviewWindow) {
+    #[cfg(target_os = "ios")]
+    let _ = window.with_webview(|wv| unsafe {
+        use objc2::msg_send;
+        use objc2::runtime::{AnyObject, Bool};
+        let view = wv.inner() as *mut AnyObject;
+        if view.is_null() {
+            return;
+        }
+        let scroll: *mut AnyObject = msg_send![view, scrollView];
+        #[repr(C)]
+        #[derive(Clone, Copy)]
+        struct CGPoint {
+            x: f64,
+            y: f64,
+        }
+        unsafe impl objc2::Encode for CGPoint {
+            const ENCODING: objc2::Encoding = objc2::Encoding::Struct("CGPoint", &[f64::ENCODING, f64::ENCODING]);
+        }
+        // undo a zoom too (iOS zooms in on a focused field with small text; main.tsx also caps it)
+        let _: () = msg_send![scroll, setZoomScale: 1.0f64, animated: Bool::NO];
+        let _: () = msg_send![scroll, setContentOffset: CGPoint { x: 0.0, y: 0.0 }, animated: Bool::NO];
+    });
+    #[cfg(not(target_os = "ios"))]
+    let _ = window;
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -603,6 +647,8 @@ pub fn run() {
             save_png,
             path_exists,
             keep_picked_slide,
+            sample_slide,
+            reset_page_scroll,
             // windows
             open_preferences,
             open_help

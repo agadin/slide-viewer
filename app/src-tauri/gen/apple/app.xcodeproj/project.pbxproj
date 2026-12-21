@@ -336,7 +336,7 @@
 				PRODUCT_BUNDLE_IDENTIFIER = edu.utsouthwestern.slideviewer;
 				PRODUCT_NAME = "Slide Viewer";
 				SDKROOT = iphoneos;
-				TARGETED_DEVICE_FAMILY = 2;
+				TARGETED_DEVICE_FAMILY = "1,2";
 				VALID_ARCHS = arm64;
 			};
 			name = release;
@@ -425,7 +425,7 @@
 				PRODUCT_BUNDLE_IDENTIFIER = edu.utsouthwestern.slideviewer;
 				PRODUCT_NAME = "Slide Viewer";
 				SDKROOT = iphoneos;
-				TARGETED_DEVICE_FAMILY = 2;
+				TARGETED_DEVICE_FAMILY = "1,2";
 				VALID_ARCHS = arm64;
 			};
 			name = debug;

@@ -58,7 +58,7 @@ any of it. You can also rotate the slide, or tip it in perspective
 ## Features
 
 The full [user guide](docs/help/index.md) is also built into the app (**Help ▸ Slide Viewer Help**).
-New here? Start with [getting started](docs/help/getting-started.md); if something isn't working, see
+New here? Start with [getting started](docs/help/getting-started.md) (on an iPad or iPhone: [On iPad and iPhone](docs/help/ipad.md)); if something isn't working, see
 [troubleshooting](docs/help/troubleshooting.md).
 
 - **Opens the formats courses use**: Hamamatsu NDPI and VMS, Aperio SVS, Philips, Huron and generic

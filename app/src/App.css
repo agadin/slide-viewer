@@ -2259,3 +2259,102 @@ input[type="range"]::-webkit-slider-runnable-track {
 .touch-ipad .ann-rename {
   height: 34px;
 }
+
+/* ---- iPhone: no room for columns beside the slide. The Slides and Image panels open as full-screen
+   sheets under the top bar, one at a time (App.tsx), and the slide keeps the whole width. Only the
+   iPhone build sets .touch-phone (main.tsx). */
+.touch-phone .app-shell,
+.touch-phone .app-shell.no-side,
+.touch-phone .app-shell.no-panel {
+  --side-w: 0px;
+  --panel-w: 0px;
+  padding-bottom: 0;
+}
+.touch-phone .sv-side,
+.touch-phone .sv-panel {
+  /* an absolutely placed grid item is positioned inside its grid area: span the whole row under the bar */
+  grid-column: 1 / -1;
+  grid-row: 2;
+  position: absolute;
+  z-index: 30;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  width: auto;
+  padding: 0 env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px);
+  border: 0;
+  box-shadow: none;
+  background: #18181b;
+}
+.touch-phone .sv-top {
+  gap: 2px;
+  padding: 0 6px;
+}
+.touch-phone .sv-title {
+  padding: 0 4px;
+}
+.touch-phone .sv-main {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+/* iPhone dialogs: Preferences and Help fill the screen; the Preferences panes sit in a row above the
+   settings (not a column beside them), and each setting's label sits above its control */
+.touch-phone .modal,
+.touch-phone .modal:not(.prefs-modal),
+.touch-phone .modal.wide,
+.touch-phone .prefs-modal {
+  width: calc(100vw - 16px - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px));
+  max-width: none;
+}
+.touch-phone .prefs-modal {
+  height: calc(100vh - 24px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
+}
+.touch-phone .prefs {
+  flex-direction: column;
+}
+.touch-phone .prefs-nav {
+  width: auto;
+  flex-direction: row;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 8px;
+  border-right: 0;
+  border-bottom: 1px solid var(--sep);
+}
+.touch-phone .prefs-nav .prefs-search,
+.touch-phone .prefs-nav .prefs-results {
+  flex: 1 0 100%;
+}
+.touch-phone .prefs-nav > button {
+  flex: none;
+  height: 34px;
+  padding: 0 10px;
+}
+.touch-phone .prefs-content {
+  padding: 14px 14px 12px;
+}
+.touch-phone .prow2 {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 2px;
+  padding: 6px 0;
+}
+.touch-phone .prow2 .ctl .prow {
+  grid-template-columns: minmax(0, 1fr) 76px;
+}
+.touch-phone .help-panel {
+  left: 8px;
+  right: 8px;
+  width: auto;
+  max-height: calc(100vh - 56px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
+}
+.touch-phone .prefs-nav > .grow {
+  display: none;
+}
+
+/* iPad and iPhone: the shell, the side panels and the dialogs never scroll as a whole (their insides do).
+   clip, unlike hidden, can't be scrolled from code either, so a focused field can't shift them sideways
+   (see lib/keepinplace.ts for the page itself) */
+html.touch-ipad,
+.touch-ipad :is(body, .app-shell, .sv-side, .sv-panel, .sv-main, .help-panel, .prefs-modal) {
+  overflow: clip;
+}

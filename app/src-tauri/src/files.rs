@@ -138,6 +138,23 @@ pub fn picked_annotation_path(fallback_dir: &Path, slide_path: &str) -> String {
 /// shown in Files ▸ On My iPad ▸ Slide Viewer) so the slide can be opened again from Recently Opened.
 /// A file of the same name and size already there is that slide again: the new copy is dropped. Any other
 /// path (not from an Inbox folder) is returned unchanged, so this does nothing on the desktop.
+/// Copy a bundled sample to `to` unless a file of the same size is already there (a copy the user
+/// deleted comes back; one left from an earlier run is reused, with its annotations).
+pub fn copy_sample(from: &Path, to: &Path) -> std::io::Result<PathBuf> {
+    use std::fs;
+    let size = fs::metadata(from)?.len();
+    if fs::metadata(to).map(|m| m.len() == size).unwrap_or(false) {
+        return Ok(to.to_path_buf());
+    }
+    if let Some(dir) = to.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    let part = to.with_extension("part");
+    fs::copy(from, &part)?;
+    fs::rename(&part, to)?;
+    Ok(to.to_path_buf())
+}
+
 pub fn keep_picked(path: &Path, keep_dir: &Path) -> std::io::Result<PathBuf> {
     let from_inbox = path.parent().and_then(|d| d.file_name()).map(|n| n.to_string_lossy().ends_with("-Inbox")).unwrap_or(false);
     if !from_inbox || path.starts_with(keep_dir) {
@@ -216,6 +233,27 @@ mod tests {
         // nothing earlier: just the path, no file
         let r = picked_annotation_path(&ann, "/x/VMS105.ndpi");
         assert!(!Path::new(&r).exists(), "a .bak alone isn't brought over");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_sample_slide_is_copied_once() {
+        let dir = std::env::temp_dir().join(format!("sv-sample-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("CMU-1-Small-Region.svs");
+        std::fs::write(&src, "sample").unwrap();
+        let to = dir.join("Documents/Sample - CMU-1-Small-Region.svs");
+        assert_eq!(copy_sample(&src, &to).unwrap(), to);
+        assert_eq!(std::fs::read(&to).unwrap(), b"sample");
+        // already there: left alone (its annotations sit beside it)
+        let t = std::fs::metadata(&to).unwrap().modified().unwrap();
+        copy_sample(&src, &to).unwrap();
+        assert_eq!(std::fs::metadata(&to).unwrap().modified().unwrap(), t);
+        // deleted by the user: copied again
+        std::fs::remove_file(&to).unwrap();
+        copy_sample(&src, &to).unwrap();
+        assert!(to.exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

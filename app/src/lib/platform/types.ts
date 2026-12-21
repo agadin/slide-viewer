@@ -125,6 +125,10 @@ export interface Platform {
   pickFile(opts: { title: string; filters?: FileFilter[] }): Promise<string | null>;
   /** iPad: the app's own folder, where picked slides are kept (Recently Opened); absent elsewhere */
   appFolder?: () => Promise<string>;
+  /** iPad / iPhone: put the web view back at the top left after the keyboard moved it; absent elsewhere */
+  resetPageScroll?: () => Promise<void>;
+  /** iPad / iPhone: the path of the bundled sample slide (copied into the app's folder); absent elsewhere */
+  sampleSlide?: () => Promise<string>;
   /** save dialog; null when cancelled or unavailable */
   pickSavePath(defaultPath: string, filters: FileFilter[]): Promise<string | null>;
   /** open a web link in the user's browser */

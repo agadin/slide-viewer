@@ -3,7 +3,7 @@ import { useStore } from "../lib/store";
 import { HOME, TOPICS, article, helpImage, hitRef, parseRef, searchHelp } from "../lib/help";
 import { flash, SearchField } from "./controls";
 import { renderMarkdown } from "../lib/markdown";
-import { openExternal } from "../lib/backend";
+import { openExternal, platform } from "../lib/backend";
 import { useDialogFocus } from "../lib/focus";
 
 /**
@@ -12,20 +12,26 @@ import { useDialogFocus } from "../lib/focus";
  */
 
 
+/** the Help home: the iPad and iPhone app has its own short page (docs/help/ipad.md) instead of the desktop's */
+const HOME_ID = platform.target === "ios" ? "ipad" : "index";
+const homeOf = (ref: string) => (parseRef(ref).id === "index" ? ref.replace(/^index/, HOME_ID) : ref);
+const HOME_TOPICS = TOPICS.filter((t) => t.id !== HOME_ID);
+
 function HelpBrowser({ initial, onClose, dragProps }: { initial: string; onClose?: () => void; dragProps?: React.HTMLAttributes<HTMLDivElement> }) {
-  const [stack, setStack] = useState<string[]>([initial || "index"]);
+  const [stack, setStack] = useState<string[]>([homeOf(initial || HOME_ID)]);
   const [q, setQ] = useState("");
   const bodyRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const cur = stack[stack.length - 1];
   const { id, anchor } = parseRef(cur);
-  const a = article(id) ?? HOME;
+  const a = article(id) ?? article(HOME_ID) ?? HOME;
   const hits = useMemo(() => searchHelp(q), [q]);
 
   // a new request from the app (e.g. the ? on a tooltip) replaces what's shown
   useEffect(() => {
     if (initial) {
-      setStack((s) => (s[s.length - 1] === initial ? s : [...s, initial]));
+      const to = homeOf(initial);
+      setStack((s) => (s[s.length - 1] === to ? s : [...s, to]));
       setQ("");
     }
   }, [initial]);
@@ -53,7 +59,7 @@ function HelpBrowser({ initial, onClose, dragProps }: { initial: string; onClose
 
   const go = (ref: string) => {
     setQ("");
-    setStack((s) => [...s, ref]);
+    setStack((s) => [...s, homeOf(ref)]);
   };
   const onLink = (href: string) => {
     if (/^https?:\/\//.test(href)) void openExternal(href);
@@ -70,7 +76,7 @@ function HelpBrowser({ initial, onClose, dragProps }: { initial: string; onClose
         <button className="hp-ic" disabled={stack.length < 2} onClick={() => setStack((s) => s.slice(0, -1))} title="Back (⌘[)" aria-label="Back">
           ‹
         </button>
-        <button className="hp-ic hp-home" disabled={id === "index" && !q} onClick={() => go("index")} title="Help home" aria-label="Help home">
+        <button className="hp-ic hp-home" disabled={id === HOME_ID && !q} onClick={() => go(HOME_ID)} title="Help home" aria-label="Help home">
           ⌂
         </button>
         <SearchField className="hp-search" placeholder="Search help" value={q} onChange={setQ} inputRef={searchRef} onEnter={() => hits[0] && go(hitRef(hits[0]))} />
@@ -102,9 +108,9 @@ function HelpBrowser({ initial, onClose, dragProps }: { initial: string; onClose
         ) : a ? (
           <article className="hp-article" key={a.id}>
             {renderMarkdown(a, { image: helpImage, onLink })}
-            {a.id === "index" && (
+            {a.id === HOME_ID && (
               <div className="hp-topics hp-group">
-                {TOPICS.map((t) => (
+                {HOME_TOPICS.map((t) => (
                   <button key={t.id} onClick={() => go(t.id)}>
                     <span className="hp-row-tx">
                       <b>{t.title}</b>
