@@ -16,3 +16,12 @@ The iPad frame is drawn in CSS (no Apple device artwork). To render again:
 
 The raw grabs had the status bar's "◀ Slide Viewer" back link and the window resize corner painted over
 (`drawbox` in ffmpeg).
+
+## iPhone
+
+`out-phone/1.png` … `out-phone/5.png` are the iPhone screenshots (1320 × 2868, the 6.9-inch size; App Store
+Connect scales them down for smaller iPhones), drawn by `frame-phone.html?n=1..5` around the grabs in
+`raw-phone/`. Those come from the iPhone 17 Pro simulator with a clean status bar
+(`xcrun simctl status_bar <device> override --time 9:41 --batteryState charged --batteryLevel 100`) showing
+only the bundled public sample slide (`app/src-tauri/samples`). Render them like the iPad ones, with
+`frame-phone.html`, `--window-size=1320,2868` and `out-phone/`.
