@@ -12,12 +12,13 @@
  *   "save to" sheet: pickSavePath hands out a marked path and the writes below finish the job.
  */
 import { platform as desktop } from "./desktop";
-import { exportToFiles } from "./desktop-ios";
+import { appFolder, exportToFiles, keepPicked } from "./desktop-ios";
 import { hasTauri } from "./env";
 import type { Platform } from "./types";
 
-/** pickSavePath's answer on iOS: not a real path yet, just the name to save under (see exportToFiles) */
-const EXPORT = "ios-export:";
+/** pickSavePath's answer on iOS: not a real path yet, just the name to save under (see exportToFiles).
+ *  It ends in "/" so basename() of the answer is the plain file name (it is shown in "Exported …"). */
+const EXPORT = "ios-export:/";
 const exportName = (path: string) => path.slice(EXPORT.length).split(/[\\/]/).pop() || "file";
 
 /** The picker gives a file URL on iOS ("file:///private/var/…/VMS104.ndpi"); the commands take a path. */
@@ -45,8 +46,11 @@ export const platform: Platform = {
   // Files with every file, and opening a file the app can't read says so
   pickFile: async ({ title }) => {
     const p = await desktop.pickFile({ title });
-    return p ? pickedPath(p) : null;
+    if (!p) return null;
+    // the picker's copy sits in a temporary Inbox: keep it in the app's folder so Recently Opened can open it again
+    return keepPicked(pickedPath(p)).catch(() => pickedPath(p));
   },
+  appFolder,
   pickFolder: async () => null,
   pickSavePath: async (defaultPath) => EXPORT + (defaultPath.split(/[\\/]/).pop() || "file"),
   writeText: async (path, contents, keepBackup) => {

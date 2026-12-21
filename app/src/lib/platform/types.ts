@@ -123,6 +123,8 @@ export interface Platform {
   pickFolder(title: string): Promise<string | null>;
   /** single-file picker; null when cancelled. Rejects when there is no picker. */
   pickFile(opts: { title: string; filters?: FileFilter[] }): Promise<string | null>;
+  /** iPad: the app's own folder, where picked slides are kept (Recently Opened); absent elsewhere */
+  appFolder?: () => Promise<string>;
   /** save dialog; null when cancelled or unavailable */
   pickSavePath(defaultPath: string, filters: FileFilter[]): Promise<string | null>;
   /** open a web link in the user's browser */

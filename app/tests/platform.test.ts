@@ -47,7 +47,9 @@ test("platform: the web build swaps the platform and refuses Tauri packages", ()
 });
 
 test("platform: the iPad platform is the desktop one minus what iOS can't do", () => {
-  eq(Object.keys(ios).sort(), Object.keys(desktop).sort(), "same methods");
+  // plus appFolder (optional in Platform): the app's own folder, for Recently Opened
+  eq(Object.keys(ios).filter((k) => k !== "appFolder").sort(), Object.keys(desktop).sort(), "same methods");
+  ok(typeof ios.appFolder === "function" && !("appFolder" in desktop), "only the iPad has an app folder");
   eq(Object.keys(ios.can).sort(), Object.keys(desktop.can).sort(), "same capabilities");
   eq(ios.target, "ios", "target");
   for (const k of ["openFolder", "revealFile", "nativeMenu", "preferencesWindow", "helpWindow", "updater", "importNdpa", "downloadAllAnnotations", "annotationExpiry"] as const)
@@ -78,8 +80,9 @@ test("platform: on the iPad, saving goes through the app's folder and the iOS sa
   // pickSavePath doesn't open the plugin's save dialog (on iOS it can't return a writable place): it
   // returns a marked name, and the write that follows saves into Documents and then opens the sheet
   const p = await ios.pickSavePath("/private/var/mobile/tmp/Inbox/VMS104.ndpi.ndpa", []);
-  eq(p, "ios-export:VMS104.ndpi.ndpa", "a marked name, not a path");
-  eq(await ios.pickSavePath("snap.png", []), "ios-export:snap.png", "a bare name works too");
+  eq(p, "ios-export:/VMS104.ndpi.ndpa", "a marked name, not a path");
+  eq(await ios.pickSavePath("snap.png", []), "ios-export:/snap.png", "a bare name works too");
+  eq(p!.split(/[\\/]/).pop(), "VMS104.ndpi.ndpa", "basename() of the marked name is the plain name (shown in Exported …)");
   const src = fs.readFileSync(path.resolve("src/lib/platform/ios.ts"), "utf8");
   ok(/writeText[\s\S]*exportToFiles[\s\S]*writeBytes[\s\S]*exportToFiles[\s\S]*savePng[\s\S]*exportToFiles/.test(src), "text, bytes and PNG writes to a marked name all export");
   ok(!fs.readFileSync(path.resolve("src/lib/platform/desktop.ts"), "utf8").includes("desktop-ios"), "the desktop platform never loads the iPad-only calls");

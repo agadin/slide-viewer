@@ -144,6 +144,7 @@ export async function exportNdpa(): Promise<void> {
     await backend.writeText(path, serializeNdpa(docOf(), st.annotations.items, st.annotations.description), false);
     st.setUi({ toast: { text: `Exported ${backend.basename(path)}`, kind: "info" } });
   } catch (e) {
+    if ((e as { name?: string } | null)?.name === "AbortError") return; // iPad: the save sheet was dismissed
     st.setUi({ toast: { text: `Export failed: ${e}`, kind: "error" } });
   }
 }

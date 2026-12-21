@@ -485,6 +485,17 @@ fn fit_to_screen<R: tauri::Runtime>(w: &tauri::WebviewWindow<R>) {
     let _ = w.center();
 }
 
+/// iPad: move a slide the Files picker copied into the app's temporary Inbox into the app's Documents
+/// folder, so it stays (Recently Opened, Files ▸ On My iPad ▸ Slide Viewer). Elsewhere: the path unchanged.
+#[tauri::command]
+fn keep_picked_slide(app: tauri::AppHandle, path: String) -> Result<String, String> {
+    if !cfg!(target_os = "ios") {
+        return Ok(path);
+    }
+    let docs = app.path().document_dir().map_err(|e: tauri::Error| e.to_string())?;
+    files::keep_picked(Path::new(&path), &docs).map(|p| p.to_string_lossy().to_string()).map_err(|e| e.to_string())
+}
+
 /// iPad: let the page run under the status bar and home indicator (it pads itself with
 /// env(safe-area-inset-*)), so no white strips show there, and stop the page itself from scrolling or
 /// bouncing (the viewer handles pans and zooms).
@@ -591,6 +602,7 @@ pub fn run() {
             write_bytes,
             save_png,
             path_exists,
+            keep_picked_slide,
             // windows
             open_preferences,
             open_help
