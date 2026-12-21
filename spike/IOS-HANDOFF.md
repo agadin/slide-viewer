@@ -33,6 +33,16 @@ Steps 1–3 below are done, step 4 in part (one slide at a time, no folders yet)
   `src-tauri/icons/ios-source/icon-ios.svg` (the desktop icon without its rounded corners and margin, since iOS
   rounds the icon itself): `rsvg-convert -w 1024 -h 1024 … -o ios.png && npx tauri icon ios.png -o <tmp>`, then
   copy only `<tmp>/ios/*`. Running `tauri icon` without `-o` would overwrite the desktop icons.
+  App Store icons must have no alpha channel: flatten them afterwards (e.g. ffmpeg overlay on `#121214`,
+  `format=rgb24`).
+- TestFlight: the iPad app is `edu.utsouthwestern.slideviewer` (set only in `tauri.ios.conf.json` and
+  `gen/apple`; the desktop app stays `edu.rice.slideviewer`), App Store Connect record "Histology Slide Viewer"
+  (SKU `slideviewer-ipad`). Upload: `npx tauri ios build --archive-only --build-number <n> --ci`, then
+  `xcodebuild -exportArchive -archivePath gen/apple/build/app_iOS.xcarchive -exportOptionsPlist <plist>
+  -exportPath <dir> -allowProvisioningUpdates` with `method` app-store-connect, `destination` upload,
+  `teamID` 8644223FJ6. Raise `--build-number` for every upload; the version (0.1.4) follows the desktop
+  release and is never bumped for iOS alone. `PrivacyInfo.xcprivacy` and `ITSAppUsesNonExemptEncryption`
+  are in `gen/apple`.
 
 Next: folder access with security-scoped bookmarks (a small Swift plugin; the dialog plugin's `fileAccessMode:
 'scoped'` returns the original URL but never calls `startAccessingSecurityScopedResource`), so `.ndpa` files save

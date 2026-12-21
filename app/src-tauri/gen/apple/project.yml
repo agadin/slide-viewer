@@ -1,6 +1,6 @@
 name: app
 options:
-  bundleIdPrefix: edu.rice.slideviewer
+  bundleIdPrefix: edu.utsouthwestern.slideviewer
   deploymentTarget:
     iOS: 16.0
 fileGroups: [../../src]
@@ -11,7 +11,7 @@ settingGroups:
   app:
     base:
       PRODUCT_NAME: Slide Viewer
-      PRODUCT_BUNDLE_IDENTIFIER: edu.rice.slideviewer
+      PRODUCT_BUNDLE_IDENTIFIER: edu.utsouthwestern.slideviewer
 targetTemplates:
   app:
     type: application

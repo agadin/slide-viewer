@@ -1,5 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
+  "identifier": "edu.utsouthwestern.slideviewer",
   "build": {
     "beforeDevCommand": "npm run dev:ios",
     "devUrl": "http://localhost:1438",
