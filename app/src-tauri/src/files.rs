@@ -203,7 +203,7 @@ mod tests {
         std::fs::write(ann.join("bbbb/VMS105.ndpi.ndpa.bak"), "backup only").unwrap();
 
         let p = picked_annotation_path(&ann, "/private/var/mobile/Containers/Data/Application/X/tmp/Inbox/VMS104.ndpi");
-        assert_eq!(p, ann.join("picked/VMS104.ndpi.ndpa").to_string_lossy());
+        assert_eq!(p, ann.join("picked").join("VMS104.ndpi.ndpa").to_string_lossy());
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "newer", "the newest earlier file is brought over");
         assert!(ann.join("aaaa/VMS104.ndpi.ndpa").exists(), "old files are left alone");
 
