@@ -18,14 +18,19 @@ import { useViewer, useViewerFrame } from "../../lib/viewerContext";
 import { useStore } from "../../lib/store";
 import { useSettings } from "../../lib/settings";
 import { concealedIds, useAnnUi } from "../../lib/annotations";
-import { slideOverview } from "../../lib/backend";
+import { isIPhone, slideOverview } from "../../lib/backend";
 import { imageFromNav, navFromImage, navLayout, type NavLayout } from "./viewMath";
 import type { Pt } from "../../lib/coords";
 
 export const NAV_MIN = 120;
 export const NAV_MAX = 520;
 export const NAV_DEFAULT_POS = { x: 12, y: 12 };
-const clampSize = (n: number) => Math.round(Math.min(NAV_MAX, Math.max(NAV_MIN, n || 200)));
+/** iPhone: the map would cover half the screen at its usual size; keep it small (the setting is kept) */
+export const NAV_PHONE_MAX = 110;
+const clampSize = (n: number) => {
+  const s = Math.round(Math.min(NAV_MAX, Math.max(NAV_MIN, n || 200)));
+  return isIPhone ? Math.min(s, NAV_PHONE_MAX) : s;
+};
 
 /** overview images per "slideId:z"; dropped when another slide opens */
 const overviews = new Map<string, { img: HTMLImageElement; url: string }>();

@@ -27,7 +27,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import OpenSeadragon from "openseadragon";
 import { isTilted, useStore } from "../lib/store";
 import { useViewerSettings } from "../lib/a11y"; // a11y(visual): was useSettings((s) => s.s.viewer)
-import { platform, tileUrl } from "../lib/backend";
+import { isIPhone, isTouchIOS, platform, tileUrl } from "../lib/backend";
 import { magFromUmPerPx } from "../lib/coords";
 import { ViewerContext, type ViewerContextValue } from "../lib/viewerContext";
 import { filterViewerOptions, useFilterPipeline } from "../lib/filters/pipeline";
@@ -41,7 +41,7 @@ import { ZSlider } from "./viewer/ZSlider";
 import { Snapshot } from "./viewer/Snapshot";
 import { ToolHint } from "./annotations/ToolHint";
 import { MAX_ZOOM_PIXEL_RATIO } from "./viewer/viewMath";
-import { fitVisible, setActiveViewer } from "./viewer/viewerHandle";
+import { fitVisible, setActiveViewer, visibleArea } from "./viewer/viewerHandle";
 import { makeCoords } from "./viewer/makeCoords";
 import "./viewer/viewer.css";
 import { basename } from "../lib/backend";
@@ -228,6 +228,41 @@ export function SlideViewer() {
       releaseViewer(v);
     };
   }, [info]);
+
+  // iPad: the Slides and Image panels cover the slide's edges. When one opens or closes, move the
+  // slide by the shift of the uncovered area's centre, so what was in the middle of the free space stays in
+  // the middle (it used to stay put, half under the panel or off to one side).
+  useEffect(() => {
+    // (not the iPhone: its panels are full-screen sheets over the whole slide)
+    if (!viewer || !isTouchIOS || isIPhone) return;
+    const centre = () => {
+      const b = visibleArea(viewer.container);
+      return b.left + b.width / 2;
+    };
+    // the centre only moves when a panel toggles or the screen turns: remember it then, not on every change
+    let before = centre();
+    const onResize = () => requestAnimationFrame(() => (before = centre()));
+    window.addEventListener("resize", onResize);
+    const unsub = useStore.subscribe((s, prev) => {
+      if (s.ui.sidebarOpen === prev.ui.sidebarOpen && s.ui.panelOpen === prev.ui.panelOpen) return;
+      const was = before;
+      requestAnimationFrame(() => {
+        const now = centre();
+        before = now;
+        const dx = now - was;
+        if (Math.abs(dx) < 1) return;
+        const vp = viewer.viewport;
+        const d = vp.getCenter(true); // a Point from OSD itself
+        d.x = -dx;
+        d.y = 0;
+        vp.panBy(vp.deltaPointsFromPixels(d, true), !vsRef.current.animate);
+      });
+    });
+    return () => {
+      unsub();
+      window.removeEventListener("resize", onResize);
+    };
+  }, [viewer]);
 
   // --- view state from the store ---
   useEffect(() => {
