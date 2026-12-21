@@ -137,6 +137,9 @@ export interface BrowserSettings {
   hideOnPick: boolean;
   /** hide the slide browser after opening a slide with File ▸ Open… */
   hideOnOpenFile: boolean;
+  /** iPad: Recently Opened, newest first, as paths inside the app's folder (platform.appFolder), which moves
+   *  when the app is updated */
+  recent: string[];
 }
 const browserDefaults: BrowserSettings = {
   lastFolder: null,
@@ -147,6 +150,7 @@ const browserDefaults: BrowserSettings = {
   collapsed: {},
   hideOnPick: false,
   hideOnOpenFile: false,
+  recent: [],
 };
 // ================================================================ end browser
 

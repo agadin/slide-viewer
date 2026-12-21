@@ -56,6 +56,7 @@ dependencies = [
  "hayro-jpeg2000",
  "image",
  "libloading 0.9.1",
+ "objc2",
  "serde",
  "serde_json",
  "tauri",

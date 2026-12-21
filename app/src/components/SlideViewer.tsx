@@ -27,7 +27,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import OpenSeadragon from "openseadragon";
 import { isTilted, useStore } from "../lib/store";
 import { useViewerSettings } from "../lib/a11y"; // a11y(visual): was useSettings((s) => s.s.viewer)
-import { tileUrl } from "../lib/backend";
+import { platform, tileUrl } from "../lib/backend";
 import { magFromUmPerPx } from "../lib/coords";
 import { ViewerContext, type ViewerContextValue } from "../lib/viewerContext";
 import { filterViewerOptions, useFilterPipeline } from "../lib/filters/pipeline";
@@ -347,7 +347,7 @@ export function SlideViewer() {
         )}
         {!info && (
           <div className="viewer-empty">
-            {error ? `Could not open slide: ${error}` : loading ? "Opening slide…" : "Choose a slide from the browser on the left."}
+            {error ? `Could not open slide: ${error}` : loading ? "Opening slide…" : platform.target === "ios" ? "Tap Open a Slide… to pick one." : "Choose a slide from the browser on the left."}
           </div>
         )}
       </div>

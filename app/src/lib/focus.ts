@@ -9,6 +9,7 @@
  * it was, or to the slide when that element is gone, so it's never lost on <body>.
  */
 import { useEffect, type RefObject } from "react";
+import { isIPad } from "./platform/env";
 
 const FOCUSABLE =
   'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"]), [contenteditable="true"]';
@@ -52,7 +53,9 @@ export function useDialogFocus(ref: RefObject<HTMLElement | null>, opts: { trap?
     // after the children's own autoFocus has run
     const raf = requestAnimationFrame(() => {
       if (root.contains(document.activeElement)) return;
-      const first = root.querySelector<HTMLElement>("[autofocus], [data-autofocus]") ?? focusables(root)[0] ?? root;
+      let first = root.querySelector<HTMLElement>("[autofocus], [data-autofocus]") ?? focusables(root)[0] ?? root;
+      // on a touch screen, focusing a text field pops up the keyboard: focus the dialog itself instead
+      if (isIPad && first.matches("input, textarea, [contenteditable]") && !first.matches("[autofocus], [data-autofocus]")) first = root;
       if (first === root && !root.hasAttribute("tabindex")) root.tabIndex = -1;
       first.focus({ preventScroll: true });
     });

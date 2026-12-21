@@ -263,6 +263,7 @@ export function Snapshot() {
       }
       setOpen(false);
     } catch (e) {
+      if ((e as { name?: string } | null)?.name === "AbortError") return setOpen(false); // iPad: the save sheet was dismissed
       toast({ toast: { text: `Snapshot failed: ${e instanceof Error ? e.message : String(e)}`, kind: "error" } });
     } finally {
       if (canvas) canvas.width = canvas.height = 0;

@@ -9,6 +9,9 @@
 //! markers and decode that "block". Blocks are LRU-cached. Small levels without 65426 are
 //! decoded whole.
 //!
+//! It also reads whole single-plane slides for `NdpiSource` (ndpi_source.rs), where OpenSlide
+//! isn't available (iOS): `open(path, 0, 0)` takes the size from the file.
+//!
 //! Limits: classic TIFF offsets only (files < 4 GiB); bigger files fall back to one plane.
 //! Owner: formats builder.
 
@@ -253,11 +256,15 @@ pub struct NdpiZStack {
     height: u32,
     planes: Vec<Plane>,
     blocks: Mutex<Lru<(usize, usize, u32, u32), Arc<RgbImage>>>,
+    /// Shrink with an area average instead of Triangle (`set_area_average`).
+    area_average: bool,
 }
 
 impl NdpiZStack {
-    /// Read the plane layout. `Ok(None)` when the file has a single plane (or a layout this
-    /// reader doesn't handle), so the caller keeps OpenSlide's single plane.
+    /// Read the plane layout. `expect_w`/`expect_h` is OpenSlide's level-0 size: `Ok(None)` when the
+    /// file has a single plane, a different size or a layout this reader doesn't handle, so the caller
+    /// keeps OpenSlide's single plane. With `expect_w == 0` (no OpenSlide) the size comes from the file
+    /// and one plane is enough.
     pub fn open(path: &str, expect_w: i64, expect_h: i64) -> Result<Option<NdpiZStack>, String> {
         let file = File::open(path).map_err(|e| e.to_string())?;
         let len = file.metadata().map_err(|e| e.to_string())?.len();
@@ -301,13 +308,13 @@ impl NdpiZStack {
                 None => planes.push(Plane { z_nm: z, levels: vec![level] }),
             }
         }
-        if planes.len() < 2 {
+        if planes.is_empty() || (planes.len() < 2 && expect_w != 0) {
             return Ok(None);
         }
         for p in planes.iter_mut() {
             p.levels.sort_by(|a, b| b.width.cmp(&a.width));
             let l0 = &p.levels[0];
-            if l0.width as i64 != expect_w || l0.height as i64 != expect_h {
+            if expect_w != 0 && (l0.width as i64 != expect_w || l0.height as i64 != expect_h) {
                 return Ok(None);
             }
             // the full-resolution level must be readable in pieces
@@ -318,11 +325,31 @@ impl NdpiZStack {
         planes.sort_by(|a, b| a.z_nm.total_cmp(&b.z_nm));
         Ok(Some(NdpiZStack {
             file,
-            width: expect_w as u32,
-            height: expect_h as u32,
+            width: planes[0].levels[0].width,
+            height: planes[0].levels[0].height,
             planes,
             blocks: Mutex::new(Lru::new(BLOCK_CACHE_BYTES)),
+            area_average: false,
         }))
+    }
+
+    /// Serve OpenSlide's NDPI levels. Between the native levels (1, 4, 16, 64) OpenSlide adds 2×, 8×,
+    /// … (and one 2× below the coarsest) by decoding the JPEGs at reduced size (libjpeg DCT scaling),
+    /// then resizes from the nearest. An area average down to that level matches the scaled decode to
+    /// ~0.3 per channel, where resizing straight from the native level differs by 1–2.4. `NdpiSource`
+    /// turns it on; the desktop's extra focal planes (`OpenSlideSource`) are unchanged.
+    pub fn set_area_average(&mut self, on: bool) {
+        self.area_average = on;
+    }
+
+    /// Full-resolution size (of the first plane; every plane has the same).
+    pub fn size(&self) -> (u32, u32) {
+        (self.width, self.height)
+    }
+
+    /// The native levels of `plane` (index into `offsets_nm`), full resolution first.
+    pub fn level_sizes(&self, plane: usize) -> Vec<(u32, u32)> {
+        self.planes.get(plane).map(|p| p.levels.iter().map(|l| (l.width, l.height)).collect()).unwrap_or_default()
     }
 
     /// Focal offsets in nm, ascending (the order `region`'s `plane` refers to).
@@ -424,8 +451,22 @@ impl NdpiZStack {
         if lw as u64 * lh as u64 > super::MAX_STITCH_PIXELS {
             return Err("region too large".into());
         }
-        let img = self.read_level(plane, best, lx, ly, lw, lh)?;
-        Ok(if img.dimensions() != (out_w, out_h) { image::imageops::resize(&img, out_w, out_h, FilterType::Triangle) } else { img })
+        let mut img = self.read_level(plane, best, lx, ly, lw, lh)?;
+        if self.area_average {
+            // OpenSlide's in-between level: this one shrunk by k, as libjpeg's scaled decode would.
+            // OpenSlide offers k = 2, 4, 8 while the level's size divides by k (VMS104's coarsest,
+            // 682 × 344, only 2; VMS469's 496 × 480 all three), up to the next native level.
+            let ds = self.width as f64 / l.width as f64;
+            let next = p.levels.get(best + 1).map(|n| (self.width as f64 / n.width as f64 / ds).round() as u32).unwrap_or(u32::MAX);
+            let mut k = 1u32;
+            while k * 2 <= 8.min(next) && l.width % (k * 2) == 0 && l.height % (k * 2) == 0 && ds * (k * 2) as f64 <= need * 1.0001 {
+                k *= 2;
+            }
+            if k > 1 {
+                img = image::imageops::thumbnail(&img, lw.div_ceil(k), lh.div_ceil(k));
+            }
+        }
+        Ok(if img.dimensions() == (out_w, out_h) { img } else { image::imageops::resize(&img, out_w, out_h, FilterType::Triangle) })
     }
 }
 

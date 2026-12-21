@@ -198,7 +198,7 @@ impl Tiff {
         self.uints(ifd, tag).and_then(|v| v.first().copied())
     }
 
-    fn rational(&self, ifd: usize, tag: u16) -> Option<f64> {
+    pub(crate) fn rational(&self, ifd: usize, tag: u16) -> Option<f64> {
         let e = self.entry(ifd, tag)?;
         if e.ty != 5 {
             return None;

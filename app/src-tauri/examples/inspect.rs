@@ -5,13 +5,40 @@
 //! not blank background; the brightest part on a dark fluorescence image), <name>-thumb.png (what
 //! the folder browser shows) and <name>-assoc-<name>.png per associated image, and prints the
 //! backend's info.
+//! `BACKEND=ndpi|svs|openslide|…` opens with that one backend (no tile cache) instead of the first that
+//! accepts the file, to compare the pure-Rust NDPI/SVS readers with OpenSlide (`examples/diff.rs`).
 //! Environment: `SERIES=n` opens image (or stage position) n of a multi-image file, `T=n` shows
 //! time point n and `Z=n` focal plane n (a `ZPlane::index`); the file names then carry
 //! `-s<n>-t<n>-z<n>` for whichever is set.
 use std::path::Path;
 
 use app_lib::scan::render_thumbnail;
-use app_lib::source::{encode_png, open_source, T_STRIDE};
+use std::sync::Arc;
+
+use app_lib::source::{encode_png, open_source, open_with, Backend, SlideSource, T_STRIDE};
+
+/// `open_source`, or the backend `BACKEND` names.
+fn open(path: &str, series: u32) -> Result<Arc<dyn SlideSource>, String> {
+    let Ok(name) = std::env::var("BACKEND") else { return open_source(path, series) };
+    let b = [
+        Backend::OpenSlide,
+        Backend::Plain,
+        Backend::Czi,
+        Backend::Bif,
+        Backend::Scn,
+        Backend::Vsi,
+        Backend::Zvi,
+        Backend::Lif,
+        Backend::Oir,
+        Backend::Nd2,
+        Backend::Ndpi,
+        Backend::Svs,
+    ]
+    .into_iter()
+    .find(|b| format!("{b:?}").eq_ignore_ascii_case(&name))
+    .ok_or_else(|| format!("BACKEND={name}: no such backend"))?;
+    open_with(path, series, b)
+}
 
 fn env_u32(k: &str) -> Option<u32> {
     std::env::var(k).ok().map(|v| v.parse().expect("SERIES, T and Z are whole numbers"))
@@ -38,7 +65,7 @@ fn save(dir: &Path, name: &str, what: &str, img: &image::RgbImage) -> Result<(),
 
 fn run(path: &str, out: &Path) -> Result<(), String> {
     let (series, z, tag) = selection();
-    let src = open_source(path, series)?;
+    let src = open(path, series)?;
     let info = src.info().clone();
     println!("{path}: {}", serde_json::to_string(&info).map_err(|e| e.to_string())?);
     let name = format!("{}{tag}", Path::new(path).file_name().unwrap().to_string_lossy());
@@ -87,7 +114,7 @@ fn run(path: &str, out: &Path) -> Result<(), String> {
 /// `<name>-region-x-y-w-h.png`: level-0 rectangle (x, y, w, h) scaled to fit 1024 px.
 fn region(path: &str, out: &Path, r: &[i64]) -> Result<(), String> {
     let (series, z, tag) = selection();
-    let src = open_source(path, series)?;
+    let src = open(path, series)?;
     let (ow, oh) = app_lib::source::fit(r[2], r[3], 1024);
     let img = src.region(r[0], r[1], r[2], r[3], ow, oh, z)?;
     let name = format!("{}{tag}", Path::new(path).file_name().unwrap().to_string_lossy());

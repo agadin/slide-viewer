@@ -428,10 +428,15 @@ export function AnnotationLayer() {
       draw();
     };
 
+    // OSD fires canvas-release before canvas-drag-end: remember that the drag that just ended was ours, so
+    // onDragEnd still cancels the viewer's own drag end (on a touch screen that throws the slide: a flick)
+    let releasedOurs = false;
     const onRelease = () => {
       const g = gesture.current;
       if (!g || g.mode === "poly" || g.mode === "kbdraw") return;
       gesture.current = null;
+      releasedOurs = true;
+      queueMicrotask(() => (releasedOurs = false));
       if (g.mode === "draw") {
         if (g.tool === "freehand" && !g.a) {
           // a click, not a drag: start a click-by-click outline
@@ -513,7 +518,8 @@ export function AnnotationLayer() {
     };
 
     const onDragEnd = (e: OsdEvent) => {
-      if (gesture.current) e.preventDefaultAction = true;
+      if (gesture.current || releasedOurs) e.preventDefaultAction = true;
+      releasedOurs = false;
     };
 
     const handlers: [string, (e: OsdEvent) => void][] = [

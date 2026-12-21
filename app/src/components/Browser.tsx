@@ -6,7 +6,7 @@
  * Owner: browser (CONTRACTS.md). Logic: lib/browser.ts; thumbnails: lib/thumbs.ts.
  */
 import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type RefObject } from "react";
-import { basename, isMac, platform, revealFile, supportedExtensions } from "../lib/backend";
+import { basename, inRealApp, isMac, joinPath, platform, revealFile, supportedExtensions } from "../lib/backend";
 import {
   allDirs,
   buildRows,
@@ -258,6 +258,7 @@ export function Browser() {
       if (s.slide.info && s.slide.path && s.slide.path !== lastPath) {
         lastPath = s.slide.path;
         useSettings.getState().setSection("browser", { lastSlide: s.slide.path });
+        void noteRecent(s.slide.path);
       }
       const a = s.annotations;
       if (a.save === "saved" && prev.annotations.save !== "saved" && s.slide.path) noteAnnotationsSaved(s.slide.path, a.filePath, a.items.length);
@@ -640,13 +641,91 @@ async function openSingleFile() {
       void useStore.getState().openSlide(p);
       if (useSettings.getState().s.browser.hideOnOpenFile) useStore.getState().setUi({ sidebarOpen: false });
     }
-  } catch {
-    /* not in the app */
+  } catch (e) {
+    // outside the app there's no picker; inside it, say what went wrong rather than doing nothing
+    if (inRealApp()) useStore.getState().setUi({ toast: { text: `Couldn't open the file picker: ${String(e)}`, kind: "error" } });
   }
+}
+
+const MAX_RECENT = 12;
+
+/** iPad: remember a slide opened from the app's folder in Recently Opened (stored relative to that folder) */
+async function noteRecent(path: string) {
+  if (!platform.appFolder) return;
+  const rel = relativeTo(await platform.appFolder().catch(() => ""), path);
+  if (!rel) return;
+  const recent = useSettings.getState().s.browser.recent ?? [];
+  useSettings.getState().setSection("browser", { recent: [rel, ...recent.filter((r) => r !== rel)].slice(0, MAX_RECENT) });
+}
+
+/** `path` relative to `dir` ("" when it isn't inside it) */
+function relativeTo(dir: string, path: string): string {
+  if (!dir) return "";
+  const d = dir.endsWith("/") ? dir : dir + "/";
+  // the app's folder can appear with or without /private in front
+  const strip = (x: string) => x.replace(/^\/private(?=\/var\/)/, "");
+  const p = strip(path);
+  const base = strip(d);
+  return p.startsWith(base) ? p.slice(base.length) : "";
+}
+
+function RecentList() {
+  const recent = useSettings((s) => s.s.browser.recent ?? []);
+  const current = useStore((s) => s.slide.path);
+  const [folder, setFolder] = useState("");
+  useEffect(() => {
+    void platform.appFolder?.().then(setFolder, () => {});
+  }, []);
+  if (!recent.length || !folder) return null;
+  const forget = (rel: string) => useSettings.getState().setSection("browser", { recent: (useSettings.getState().s.browser.recent ?? []).filter((r) => r !== rel) });
+  const open = async (rel: string) => {
+    const path = joinPath(folder, rel);
+    if (!(await platform.pathExists(path).catch(() => false))) {
+      forget(rel);
+      useStore.getState().setUi({ toast: { text: `${basename(rel)} is no longer in the app's folder.`, kind: "error" } });
+      return;
+    }
+    void useStore.getState().openSlide(path);
+  };
+  return (
+    <section className="br-recent" aria-labelledby="br-recent-h">
+      <h4 id="br-recent-h">Recently Opened</h4>
+      <ul>
+        {recent.map((rel) => {
+          const on = !!current && relativeTo(folder, current) === rel;
+          return (
+            <li key={rel} className={on ? "on" : ""}>
+              <button className="br-recent-open" onClick={() => void open(rel)} aria-current={on ? "true" : undefined} title={rel}>
+                {basename(rel)}
+              </button>
+              <button className="tbtn br-recent-x" onClick={() => forget(rel)} aria-label={`Remove ${basename(rel)} from Recently Opened`} title="Remove from the list (the file stays)">
+                ×
+              </button>
+            </li>
+          );
+        })}
+      </ul>
+    </section>
+  );
 }
 
 function BrowserEmpty() {
   const error = useStore((s) => s.browser.error);
+  // no folders and no fixed library (the iPad app, for now): one slide at a time from the file picker
+  if (!platform.can.openFolder && !platform.library)
+    return (
+      <div className="br-empty br-empty-ipad">
+        <h3>Open a slide</h3>
+        <p className="muted small">An NDPI or SVS from Files.</p>
+        {platform.can.openFile && (
+          <button className="btn light" onClick={() => void openSingleFile()}>
+            Open a Slide…
+          </button>
+        )}
+        {error && <p className="warn small">{error}</p>}
+        <RecentList />
+      </div>
+    );
   if (!platform.can.openFolder)
     return (
       <div className="br-empty">

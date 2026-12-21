@@ -95,7 +95,12 @@ export function SettingsDialog({ onClose, asWindow = false }: { onClose: () => v
   return (
     // Esc is handled above
     <Modal className="prefs-modal" onClose={onClose} escape={false}>
-      <div className="win-title">Preferences</div>
+      <div className="win-title">
+        Preferences
+        <button className="win-close" onClick={onClose} title="Close (Esc)" aria-label="Close preferences">
+          ×
+        </button>
+      </div>
       {body}
     </Modal>
   );

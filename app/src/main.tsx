@@ -5,9 +5,16 @@ import "./App.css";
 import { PreferencesWindow } from "./components/SettingsDialog";
 import { HelpWindow } from "./components/HelpPanel";
 import { initA11y } from "./lib/a11y";
+import { installLongPress } from "./lib/longpress";
+import { isIPad } from "./lib/platform/env";
 
 // Preferences ▸ Accessibility (text size, contrast, motion) applies in every window
 initA11y();
+// iPad: a long press opens the right-click menus (WebKit sends no contextmenu for a finger)
+if (isIPad) {
+  installLongPress();
+  document.documentElement.classList.add("touch-ipad");
+}
 
 const which = new URLSearchParams(location.search).get("window");
 // dev-only end-to-end smoke run (tools/smoke.sh); stripped from production builds

@@ -24,6 +24,8 @@ import type { Annotation, AnnotationPaths } from "./types";
 const MAX_NDPA_BYTES = 32 * 1024 * 1024;
 
 const READ_ONLY_NOTICE = "The slide's folder is read-only, so annotations are saved in the app's data folder. Use Export .ndpa to put a copy elsewhere.";
+/** iPad: every slide is a copy the picker made, so this is the normal case there: say it briefly, no toast */
+const IPAD_NOTICE = "Saved inside the app. Export .ndpa to share.";
 
 /** which file to read and which to write, given what exists (pure; tested) */
 export function choosePaths(p: AnnotationPaths): { read: string | null; write: string; fallback: boolean } {
@@ -65,7 +67,8 @@ export async function loadAnnotationFile(slidePath: string) {
   }
   if (useStore.getState().slide.path !== slidePath) return; // another slide was opened meanwhile
   ctx = { slidePath, fallback: paths.fallback, usingFallback: fallback, blocked };
-  if (fallback) {
+  if (fallback && backend.platform.target === "ios") useAnnUi.setState({ notice: IPAD_NOTICE });
+  else if (fallback) {
     useAnnUi.setState({ notice: READ_ONLY_NOTICE });
     useStore.getState().setUi({ toast: { text: "Read-only folder: annotations are saved in the app's data folder.", kind: "info" } });
   }
@@ -141,6 +144,7 @@ export async function exportNdpa(): Promise<void> {
     await backend.writeText(path, serializeNdpa(docOf(), st.annotations.items, st.annotations.description), false);
     st.setUi({ toast: { text: `Exported ${backend.basename(path)}`, kind: "info" } });
   } catch (e) {
+    if ((e as { name?: string } | null)?.name === "AbortError") return; // iPad: the save sheet was dismissed
     st.setUi({ toast: { text: `Export failed: ${e}`, kind: "error" } });
   }
 }

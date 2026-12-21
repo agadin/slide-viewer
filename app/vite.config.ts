@@ -34,8 +34,10 @@ function serveTiles(root: string, dir: string) {
 
 // https://vite.dev/config/
 export default defineConfig(({ mode }) => {
-  // which platform (src/lib/platform) this build runs on: desktop (Tauri) unless VITE_TARGET=web or --mode web
-  const target: "desktop" | "web" = (process.env.VITE_TARGET || (mode === "web" ? "web" : "desktop")) === "web" ? "web" : "desktop";
+  // which platform (src/lib/platform) this build runs on: desktop (Tauri) unless VITE_TARGET=web or --mode web,
+  // or VITE_TARGET=ios (the iPad app: Tauri for iOS, src/lib/platform/ios.ts)
+  const want = process.env.VITE_TARGET || (mode === "web" ? "web" : "desktop");
+  const target: "desktop" | "web" | "ios" = want === "web" ? "web" : want === "ios" ? "ios" : "desktop";
   // web target: the tile tree's URL (src/lib/platform/web.ts reads the same variable) and, in dev, its folder
   const tileRoot = (process.env.VITE_TILE_ROOT || "/tiles").replace(/\/+$/, "");
   const tilesDir = process.env.WEB_TILES_DIR || new URL("../web-tiles", import.meta.url).pathname;
@@ -49,6 +51,9 @@ export default defineConfig(({ mode }) => {
       name: "platform-target",
       enforce: "pre" as const,
       resolveId(source: string, importer: string | undefined) {
+        // the iPad build: index.ts's "./desktop" becomes ./ios.ts (which builds on desktop.ts itself)
+        if (target === "ios")
+          return source === "./desktop" && importer?.startsWith(platformDir) && importer.endsWith("/index.ts") ? `${platformDir}ios.ts` : null;
         if (target !== "web") return null;
         if (source.startsWith("@tauri-apps/")) this.error(`the web build must not import ${source} (from ${importer}); go through src/lib/platform`);
         if (source === "./desktop" && importer?.startsWith(platformDir) && importer.endsWith("/index.ts")) return `${platformDir}web.ts`;
@@ -80,8 +85,9 @@ export default defineConfig(({ mode }) => {
   clearScreen: false,
   // 2. tauri expects a fixed port, fail if that port is not available
   server: {
-    // the web target (npm run dev:web) uses its own port, so it never collides with `tauri dev` (1420)
-    port: target === "web" ? 1425 : 1420,
+    // the web target (npm run dev:web) and the iPad app (npm run dev:ios, tauri.ios.conf.json) use their own
+    // ports, so they never collide with `tauri dev` (1420, also Micro Speed Grader's) or the smoke run (1437)
+    port: target === "web" ? 1425 : target === "ios" ? 1438 : 1420,
     strictPort: true,
     host: host || false,
     hmr: host

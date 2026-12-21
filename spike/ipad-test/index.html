@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Slide Viewer — iPad test</title>
+<style>
+  :root { color-scheme: light dark; --bg: #f4f4f2; --fg: #1d1d1f; --muted: #6b6b70; --card: #fff; --line: #d9d9de; --accent: #2f6fdb; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #1b1b1d; --fg: #f2f2f4; --muted: #a0a0a8; --card: #262629; --line: #3a3a3f; --accent: #6ea2ff; } }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg); font: 15px/1.4 -apple-system, system-ui, sans-serif; }
+  body { display: grid; grid-template-rows: auto 1fr; height: 100dvh; }
+  header { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; padding: 10px 14px; padding-top: max(10px, env(safe-area-inset-top)); border-bottom: 1px solid var(--line); }
+  header h1 { font-size: 17px; margin: 0 8px 0 0; }
+  button, label.btn { font: inherit; padding: 9px 14px; border-radius: 10px; border: 1px solid var(--line); background: var(--card); color: var(--fg); cursor: pointer; min-height: 44px; display: inline-flex; align-items: center; }
+  button.primary, label.btn { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button:disabled { opacity: .45; }
+  #file { position: absolute; width: 1px; height: 1px; opacity: 0; }
+  #status { color: var(--muted); flex: 1 1 220px; }
+  main { display: grid; grid-template-columns: 1fr 340px; min-height: 0; }
+  @media (max-width: 900px) { main { grid-template-columns: 1fr; grid-template-rows: 1fr 40%; } }
+  #viewer { position: relative; background: #fff; min-height: 0; touch-action: none; }
+  #empty { position: absolute; inset: 0; display: grid; place-items: center; color: #6b6b70; text-align: center; padding: 24px; }
+  aside { border-left: 1px solid var(--line); overflow: auto; padding: 12px 14px; display: flex; flex-direction: column; gap: 12px; }
+  h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 4px 0 4px; }
+  #overview { width: 100%; border-radius: 8px; border: 1px solid var(--line); background: #fff; display: none; }
+  dl { display: grid; grid-template-columns: auto 1fr; gap: 3px 10px; margin: 0; font-size: 14px; }
+  dt { color: var(--muted); }
+  dd { margin: 0; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+  textarea { width: 100%; min-height: 220px; font: 12px/1.35 ui-monospace, Menlo, monospace; border-radius: 8px; border: 1px solid var(--line); background: var(--card); color: var(--fg); padding: 8px; }
+  .err { color: #d33; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Slide Viewer · iPad test</h1>
+  <label class="btn" for="file">Open slide…</label>
+  <input id="file" type="file">
+  <button id="bench" disabled>Speed test</button>
+  <span id="status">Loading the decoders…</span>
+</header>
+<main>
+  <div id="viewer"><div id="empty">Open an .ndpi or .svs file from Files.<br>It is read on this iPad and never uploaded.</div></div>
+  <aside>
+    <section>
+      <h2>Overview</h2>
+      <img id="overview" alt="Whole-slide overview">
+    </section>
+    <section>
+      <h2>Slide</h2>
+      <dl id="info"><dt>File</dt><dd>—</dd></dl>
+    </section>
+    <section>
+      <h2>Speed</h2>
+      <dl id="speed"><dt>Tiles</dt><dd>—</dd></dl>
+    </section>
+    <section>
+      <h2>Report</h2>
+      <div class="row"><button id="copy">Copy report</button></div>
+      <p style="color:var(--muted);font-size:13px;margin:6px 0">Paste it back into the chat. If Copy does nothing, press and hold in the box, then Select All and Copy.</p>
+      <textarea id="report" readonly></textarea>
+    </section>
+  </aside>
+</main>
+<script src="openseadragon.min.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

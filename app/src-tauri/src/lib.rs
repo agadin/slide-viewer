@@ -5,6 +5,8 @@
 
 pub mod files;
 pub mod scan;
+// OpenSlide FFI (dlopen): not on iOS, see source/mod.rs
+#[cfg(not(target_os = "ios"))]
 pub mod slide;
 pub mod source;
 pub mod tiles;
@@ -16,6 +18,7 @@ use std::sync::Arc;
 use serde::Serialize;
 use source::{SlideInfo, SlideRegistry, ZPlane};
 use tauri::http::{Response, StatusCode};
+#[cfg(desktop)]
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::{Emitter, Manager};
 
@@ -165,11 +168,21 @@ struct AnnotationPaths {
 #[tauri::command]
 fn annotation_paths(app: tauri::AppHandle, slide_path: String) -> Result<AnnotationPaths, String> {
     let primary = files::primary_annotation_path(&slide_path);
-    let fallback = files::fallback_annotation_path(&app_dir(&app, false)?.join("annotations"), &slide_path);
+    let ann_dir = app_dir(&app, false)?.join("annotations");
+    // iOS: keyed by file name only (the picked copy's folder moves with every app update)
+    let fallback = if cfg!(target_os = "ios") {
+        files::picked_annotation_path(&ann_dir, &slide_path)
+    } else {
+        files::fallback_annotation_path(&ann_dir, &slide_path)
+    };
     let dir = Path::new(&slide_path).parent().unwrap_or(Path::new("."));
+    // iOS, for now: a slide picked in Files is a copy in the app's temporary folder, which the system
+    // clears, so its annotations go to the app data folder. Saving next to the original needs folder
+    // access (security-scoped bookmarks), the next step.
+    let picked_copy = cfg!(target_os = "ios");
     Ok(AnnotationPaths {
         primary_exists: Path::new(&primary).exists(),
-        primary_writable: files::dir_writable(dir),
+        primary_writable: !picked_copy && files::dir_writable(dir),
         fallback_exists: Path::new(&fallback).exists(),
         primary,
         fallback,
@@ -273,7 +286,8 @@ fn open_preferences<R: tauri::Runtime>(app: tauri::AppHandle<R>) -> Result<(), S
     })
 }
 
-/// Bring a secondary window to the front, or create it. When it's already open and `reload`
+/// Bring a secondary window to the front, or create it. Desktop only: on iOS the app is one window
+/// (the frontend opens Preferences and Help in the page, `can.preferencesWindow` / `helpWindow`). When it's already open and `reload`
 /// is set, it navigates to `url` (e.g. a different help topic).
 fn show_window<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
@@ -282,10 +296,14 @@ fn show_window<R: tauri::Runtime>(
     reload: bool,
     build: impl FnOnce(tauri::WebviewWindowBuilder<'_, R, tauri::AppHandle<R>>) -> tauri::WebviewWindowBuilder<'_, R, tauri::AppHandle<R>>,
 ) -> Result<(), String> {
+    if cfg!(mobile) {
+        return Err("no separate windows on this device".into());
+    }
     if let Some(w) = app.get_webview_window(label) {
         if reload {
             let _ = w.eval(format!("location.replace({url:?})"));
         }
+        #[cfg(desktop)]
         let _ = w.unminimize();
         let _ = w.show();
         return w.set_focus().map_err(|e| e.to_string());
@@ -347,6 +365,7 @@ fn tile_response(reg: &SlideRegistry, uri_path: &str) -> Response<Vec<u8>> {
 // ------------------------------------------------------------------ menu
 
 /// Menu item ids the frontend receives as the "menu" event payload (CONTRACTS.md).
+#[cfg(desktop)]
 const MENU_EVENTS: &[&str] = &[
     "open_folder",
     "open_file",
@@ -365,6 +384,7 @@ const MENU_EVENTS: &[&str] = &[
     "next_slide",
 ];
 
+#[cfg(desktop)]
 /// Native menu bar. On macOS the first submenu is the app menu; on Windows it shows as a File menu.
 fn build_menu<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> tauri::Result<Menu<R>> {
     let item = |id: &str, label: &str, accel: Option<&str>| MenuItem::with_id(app, id, label, true, accel);
@@ -450,7 +470,7 @@ fn build_menu<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> tauri::Result<Men
     return Menu::with_items(app, &[&file_menu, &edit_menu, &view_menu, &window_menu, &help_menu]);
 }
 
-#[cfg_attr(mobile, tauri::mobile_entry_point)]
+#[cfg(desktop)]
 /// Open the main window at most of the screen (about 90% wide, 88% tall, centred) instead of
 /// the small fixed size in tauri.conf.json, so a slide gets the room on any monitor.
 fn fit_to_screen<R: tauri::Runtime>(w: &tauri::WebviewWindow<R>) {
@@ -465,35 +485,54 @@ fn fit_to_screen<R: tauri::Runtime>(w: &tauri::WebviewWindow<R>) {
     let _ = w.center();
 }
 
+/// iPad: move a slide the Files picker copied into the app's temporary Inbox into the app's Documents
+/// folder, so it stays (Recently Opened, Files ▸ On My iPad ▸ Slide Viewer). Elsewhere: the path unchanged.
+#[tauri::command]
+fn keep_picked_slide(app: tauri::AppHandle, path: String) -> Result<String, String> {
+    if !cfg!(target_os = "ios") {
+        return Ok(path);
+    }
+    let docs = app.path().document_dir().map_err(|e: tauri::Error| e.to_string())?;
+    files::keep_picked(Path::new(&path), &docs).map(|p| p.to_string_lossy().to_string()).map_err(|e| e.to_string())
+}
+
+/// iPad: let the page run under the status bar and home indicator (it pads itself with
+/// env(safe-area-inset-*)), so no white strips show there, and stop the page itself from scrolling or
+/// bouncing (the viewer handles pans and zooms).
+#[cfg(target_os = "ios")]
+fn fill_screen(w: &tauri::WebviewWindow) {
+    let _ = w.with_webview(|wv| unsafe {
+        use objc2::runtime::{AnyClass, AnyObject, Bool};
+        use objc2::msg_send;
+        let view = wv.inner() as *mut AnyObject;
+        if view.is_null() {
+            return;
+        }
+        let scroll: *mut AnyObject = msg_send![view, scrollView];
+        // UIScrollViewContentInsetAdjustmentNever
+        let _: () = msg_send![scroll, setContentInsetAdjustmentBehavior: 2isize];
+        let _: () = msg_send![scroll, setBounces: Bool::NO];
+        let _: () = msg_send![scroll, setScrollEnabled: Bool::NO];
+        // the app's background (#121214) behind the page while it loads
+        if let Some(ui_color) = AnyClass::get(c"UIColor") {
+            let dark: *mut AnyObject = msg_send![ui_color, colorWithRed: 0.0706f64, green: 0.0706f64, blue: 0.0784f64, alpha: 1.0f64];
+            let _: () = msg_send![view, setOpaque: Bool::NO];
+            let _: () = msg_send![view, setBackgroundColor: dark];
+            let _: () = msg_send![scroll, setBackgroundColor: dark];
+        }
+    });
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let registry = Arc::new(SlideRegistry::default());
     let reg_for_protocol = registry.clone();
-    tauri::Builder::default()
-        .plugin(tauri_plugin_opener::init())
-        .plugin(tauri_plugin_dialog::init())
+    let builder = tauri::Builder::default().plugin(tauri_plugin_opener::init()).plugin(tauri_plugin_dialog::init());
+    // desktop: app updates and the native menu bar (iOS has neither: no updater or process plugin)
+    #[cfg(desktop)]
+    let builder = builder
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
-        .manage(registry)
-        .register_asynchronous_uri_scheme_protocol("slide", move |_ctx, request, responder| {
-            let reg = reg_for_protocol.clone();
-            let path = request.uri().path().to_string();
-            tauri::async_runtime::spawn_blocking(move || {
-                responder.respond(tile_response(&reg, &path));
-            });
-        })
-        .setup(|app| {
-            if let Some(w) = app.get_webview_window("main") {
-                let _ = w.set_title("Slide Viewer");
-                fit_to_screen(&w);
-            }
-            app.set_menu(build_menu(app.handle())?)?;
-            // ==== formats: backend caches (plain-image disk pyramids, CZI attachments) ====
-            if let Ok(d) = app_dir(app.handle(), true) {
-                source::cache::set_cache_dir(d);
-            }
-            // ==== end formats ====
-            Ok(())
-        })
         .on_menu_event(|app, event| {
             let id = event.id().as_ref();
             if id == "close_window" {
@@ -510,6 +549,35 @@ pub fn run() {
                 // only the main window acts on menu events
                 let _ = app.emit_to("main", "menu", id);
             }
+        });
+    builder
+        .manage(registry)
+        .register_asynchronous_uri_scheme_protocol("slide", move |_ctx, request, responder| {
+            let reg = reg_for_protocol.clone();
+            let path = request.uri().path().to_string();
+            tauri::async_runtime::spawn_blocking(move || {
+                responder.respond(tile_response(&reg, &path));
+            });
+        })
+        .setup(|app| {
+            #[cfg(desktop)]
+            {
+                if let Some(w) = app.get_webview_window("main") {
+                    let _ = w.set_title("Slide Viewer");
+                    fit_to_screen(&w);
+                }
+                app.set_menu(build_menu(app.handle())?)?;
+            }
+            #[cfg(target_os = "ios")]
+            if let Some(w) = app.get_webview_window("main") {
+                fill_screen(&w);
+            }
+            // ==== formats: backend caches (plain-image disk pyramids, CZI attachments) ====
+            if let Ok(d) = app_dir(app.handle(), true) {
+                source::cache::set_cache_dir(d);
+            }
+            // ==== end formats ====
+            Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             // slides (formats)
@@ -534,6 +602,7 @@ pub fn run() {
             write_bytes,
             save_png,
             path_exists,
+            keep_picked_slide,
             // windows
             open_preferences,
             open_help

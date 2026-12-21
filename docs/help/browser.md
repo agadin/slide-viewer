@@ -76,3 +76,9 @@ In **Preferences ▸ Slide browser**:
 - **When a slide opens**: hide the slide browser automatically, separately for a slide **picked from the list** and one opened with **File ▸ Open…**. Click **Slides** in the top bar to bring it back.
 - **Reopen the last folder** and **Reopen the slide I was looking at** when the app starts.
 - **Forget** the last folder, or the folders you closed.
+
+## On the iPad
+
+The iPad app opens one slide at a time. Tap **Open a Slide…** in the **Slides** panel and pick an NDPI or SVS file in Files. The app keeps a copy in its own folder (**Files ▸ On My iPad ▸ Slide Viewer**), and the slide appears under **Recently Opened** so you can open it again with one tap. Tap **×** to take a slide off the list. To free up space, delete the copy in Files.
+
+Your annotations are saved in the app and come back when you open the same slide again. To keep a copy of them, or to share them with NDP.view2 or the desktop app, use **Export .ndpa**.

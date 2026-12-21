@@ -879,8 +879,8 @@ button.phead:hover:not(:disabled) {
   background: linear-gradient(160deg, #2a2a2f, #1c1c20);
 }
 .prefs-modal {
-  width: 920px;
-  height: 680px;
+  width: min(920px, calc(100vw - 32px));
+  height: min(680px, calc(100vh - 32px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px)));
   padding: 0;
   display: flex;
   flex-direction: column;
@@ -894,6 +894,23 @@ button.phead:hover:not(:disabled) {
   justify-content: center;
   border-bottom: 1px solid var(--sep);
   font-weight: 600;
+}
+/* the modal's close button, at the right end of its title bar */
+.win-title {
+  position: relative;
+}
+.win-close {
+  position: absolute;
+  right: 8px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border-radius: 999px;
+  font-size: calc(18px * var(--ts, 1));
+  line-height: 1;
+  color: var(--tx-2);
 }
 .prefs {
   flex: 1;
@@ -1172,7 +1189,7 @@ body.drag-sorting * {
 .help-panel {
   position: fixed;
   z-index: 80;
-  top: 44px;
+  top: calc(44px + env(safe-area-inset-top, 0px));
   right: 16px;
   width: 340px;
   max-height: min(640px, calc(100vh - 60px));
@@ -1648,6 +1665,11 @@ body.drag-sorting * {
   --ledger-h: 0px;
   position: relative;
   height: 100vh;
+  /* iPad: the page runs under the status bar and home indicator (viewport-fit=cover). Keep the top bar
+     below the status bar; the columns run on to the bottom edge, under the thin home indicator.
+     env() is 0 on the desktop. */
+  box-sizing: border-box;
+  padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) 0 env(safe-area-inset-left, 0px);
   display: grid;
   grid-template-columns: var(--side-w) minmax(0, 1fr) var(--panel-w);
   grid-template-rows: var(--top) minmax(0, 1fr);
@@ -2148,4 +2170,92 @@ input[type="range"]::-webkit-slider-runnable-track {
 }
 .sv-panel {
   box-shadow: -6px 0 18px rgba(0, 0, 0, 0.35);
+}
+
+/* iPad: a long press opens the app's own menu (lib/longpress.ts), not the system's copy / look-up callout */
+.touch-ipad body {
+  -webkit-touch-callout: none;
+}
+
+/* ---- iPad: fingers, not a pointer. Wider side panel, taller rows and real touch targets
+   (≈ 36–44pt). Only the iPad build sets .touch-ipad (main.tsx); the desktop layout is untouched. */
+.touch-ipad .app-shell {
+  --side-w: min(calc(260px * var(--ts-w, 1)), 28vw);
+  --panel-w: min(calc(360px * var(--ts-w, 1)), 40vw);
+}
+.touch-ipad .app-shell.no-side {
+  --side-w: 0px;
+}
+.touch-ipad .app-shell.no-panel {
+  --panel-w: 0px;
+}
+.touch-ipad .btn,
+.touch-ipad .seg button {
+  min-height: 34px;
+}
+.touch-ipad .tbtn {
+  min-width: 34px;
+  min-height: 34px;
+}
+/* Adjust: a wider label column (no "Tip sidew…") and finger-sized sliders and number boxes */
+.touch-ipad .adj {
+  padding: 6px 10px 24px;
+}
+.touch-ipad .adj-row {
+  grid-template-columns: calc(100px * var(--ts-w, 1)) minmax(0, 1fr) 64px;
+  min-height: 40px;
+}
+.touch-ipad .adj-row .adj-label {
+  white-space: normal;
+  line-height: 1.15;
+}
+.touch-ipad .adj-row input[type="range"] {
+  height: 36px;
+}
+.touch-ipad .adj-row .adj-num {
+  height: 32px;
+}
+.touch-ipad .adj-num input {
+  height: 30px;
+}
+.touch-ipad input[type="range"]::-webkit-slider-thumb {
+  width: 24px;
+  height: 24px;
+  margin-top: -10px;
+}
+.touch-ipad .adj-presets .btn {
+  height: 34px;
+  padding: 0 12px;
+}
+.touch-ipad .adj-auto,
+.touch-ipad .adj-rot {
+  gap: 8px;
+}
+.touch-ipad .adj-checks label {
+  min-height: 34px;
+  display: inline-flex;
+  align-items: center;
+}
+.touch-ipad .adj-vec td input {
+  height: 32px;
+}
+/* Annotations: always-visible, finger-sized row actions (there is no hover on a touch screen) */
+.touch-ipad .ann-row {
+  min-height: 48px;
+  padding: 6px 6px 6px 10px;
+}
+.touch-ipad .ann-actions {
+  opacity: 1;
+  gap: 2px;
+}
+.touch-ipad .ann-actions .tbtn {
+  height: 36px;
+  min-width: 36px;
+}
+.touch-ipad .ann-swatch {
+  width: 18px;
+  height: 18px;
+}
+.touch-ipad .ann-rename {
+  height: 34px;
 }

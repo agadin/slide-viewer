@@ -261,6 +261,63 @@
   min-width: 180px;
 }
 
+/* iPad: Open a Slide… at the top, Recently Opened under it (instead of centred in an empty panel) */
+.br-empty.br-empty-ipad {
+  justify-content: flex-start;
+  align-items: stretch;
+  padding-top: 18px;
+}
+.br-empty-ipad > .btn {
+  align-self: center;
+}
+.br-recent {
+  margin-top: 18px;
+  text-align: left;
+}
+.br-recent h4 {
+  margin: 0 0 6px 4px;
+  font: 600 calc(12px * var(--ts, 1))/1.2 var(--sans);
+  color: var(--tx-3);
+}
+.br-recent ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.br-recent li {
+  display: flex;
+  align-items: center;
+  border-radius: 8px;
+}
+.br-recent li.on {
+  background: var(--fill-2);
+}
+.br-recent-open {
+  flex: 1;
+  min-width: 0;
+  min-height: 40px;
+  padding: 0 10px;
+  border: 0;
+  background: none;
+  color: var(--tx-1);
+  font: inherit;
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  border-radius: 8px;
+}
+.br-recent-open:active {
+  background: var(--fill-1);
+}
+.br-recent-x {
+  flex: none;
+  color: var(--tx-3);
+}
+
 /* a11y(audit): the placeholder's format is drawn by CSS, so it isn't read twice or counted as the row's text */
 .br-ext::after {
   content: attr(data-ext);
