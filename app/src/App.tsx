@@ -17,7 +17,7 @@ import { AnnotationPanel } from "./components/AnnotationPanel";
 import { AdjustPanel } from "./components/AdjustPanel";
 import { DescriptionPanel } from "./components/DescriptionPanel";
 import { IconSliders } from "./components/icons";
-import { basename, isMac, openPreferencesWindow, platform, showHelp } from "./lib/backend";
+import { basename, isIPhone, isMac, openPreferencesWindow, platform, showHelp } from "./lib/backend";
 import { useStore, type PanelTab } from "./lib/store";
 import { useSettings } from "./lib/settings";
 import { useMenuEvent } from "./lib/menu";
@@ -75,6 +75,12 @@ export default function App() {
       });
   }, []);
 
+  // iPhone: the slide list is a full-screen sheet, so a slide that opens takes its place
+  const openNonce = useStore((s) => s.slide.openNonce);
+  useEffect(() => {
+    if (isIPhone && openNonce > 0) setUi({ sidebarOpen: false });
+  }, [openNonce, setUi]);
+
   // flush autosaves before the window goes away
   useEffect(() => {
     const before = () => void useStore.getState().flushAll();
@@ -87,7 +93,7 @@ export default function App() {
       <header className="sv-top" data-tauri-drag-region>
         <button
           className={`tbtn ${ui.sidebarOpen ? "on" : ""}`}
-          onClick={() => setUi({ sidebarOpen: !ui.sidebarOpen })}
+          onClick={() => setUi(isIPhone && !ui.sidebarOpen ? { sidebarOpen: true, panelOpen: false } : { sidebarOpen: !ui.sidebarOpen })}
           title="Show / hide the slide browser"
           aria-pressed={ui.sidebarOpen}
           aria-controls="sv-side"
@@ -109,7 +115,7 @@ export default function App() {
         </button>
         <button
           className={`tbtn ${ui.panelOpen ? "on" : ""}`}
-          onClick={() => setUi({ panelOpen: !ui.panelOpen })}
+          onClick={() => setUi(isIPhone && !ui.panelOpen ? { panelOpen: true, sidebarOpen: false } : { panelOpen: !ui.panelOpen })}
           title="Show / hide the image panel (annotations and adjustments)"
           aria-pressed={ui.panelOpen}
           aria-controls="sv-panel"

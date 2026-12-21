@@ -10,7 +10,7 @@ import { isWindows } from "./platform";
 
 export { platform };
 export type { AppUpdate, Capabilities, ImgFormat, Platform } from "./platform";
-export { hasTauri, inRealApp, isIPad, isMac } from "./platform";
+export { hasTauri, inRealApp, isIPad, isIPhone, isMac } from "./platform";
 
 // ---- slides (formats)
 /** `series`: which image of a multi-image file (SlideInfo.series); 0 = the default one */

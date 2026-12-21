@@ -74,7 +74,7 @@ targets:
     settings:
       base:
         ENABLE_BITCODE: false
-        TARGETED_DEVICE_FAMILY: 2
+        TARGETED_DEVICE_FAMILY: "1,2"
         CODE_SIGN_STYLE: Automatic
         DEVELOPMENT_TEAM: 8644223FJ6
         ARCHS: [arm64]
