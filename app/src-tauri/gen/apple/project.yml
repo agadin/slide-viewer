@@ -63,8 +63,8 @@ targets:
           - UIInterfaceOrientationLandscapeRight
         # only standard HTTPS/OS encryption: no export-compliance question on each upload
         ITSAppUsesNonExemptEncryption: false
-        CFBundleShortVersionString: 0.1.4
-        CFBundleVersion: "0.1.4"
+        CFBundleShortVersionString: 0.1.5
+        CFBundleVersion: "0.1.5"
     entitlements:
       path: app_iOS/app_iOS.entitlements
     scheme:
