@@ -2350,3 +2350,11 @@ input[type="range"]::-webkit-slider-runnable-track {
 .touch-phone .prefs-nav > .grow {
   display: none;
 }
+
+/* iPad and iPhone: the shell, the side panels and the dialogs never scroll as a whole (their insides do).
+   clip, unlike hidden, can't be scrolled from code either, so a focused field can't shift them sideways
+   (see lib/keepinplace.ts for the page itself) */
+html.touch-ipad,
+.touch-ipad :is(body, .app-shell, .sv-side, .sv-panel, .sv-main, .help-panel, .prefs-modal) {
+  overflow: clip;
+}

@@ -47,8 +47,11 @@ test("platform: the web build swaps the platform and refuses Tauri packages", ()
 });
 
 test("platform: the iPad platform is the desktop one minus what iOS can't do", () => {
-  // plus appFolder (optional in Platform): the app's own folder, for Recently Opened
-  eq(Object.keys(ios).filter((k) => k !== "appFolder").sort(), Object.keys(desktop).sort(), "same methods");
+  // plus the iOS-only extras (optional in Platform): the app's own folder (Recently Opened) and putting the
+  // web view back after the keyboard moved it
+  const extras = ["appFolder", "resetPageScroll"];
+  eq(Object.keys(ios).filter((k) => !extras.includes(k)).sort(), Object.keys(desktop).sort(), "same methods");
+  ok(typeof ios.resetPageScroll === "function" && !("resetPageScroll" in desktop), "only the iPad and iPhone reset the page scroll");
   ok(typeof ios.appFolder === "function" && !("appFolder" in desktop), "only the iPad has an app folder");
   eq(Object.keys(ios.can).sort(), Object.keys(desktop.can).sort(), "same capabilities");
   eq(ios.target, "ios", "target");

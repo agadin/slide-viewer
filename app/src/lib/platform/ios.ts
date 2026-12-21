@@ -12,7 +12,7 @@
  *   "save to" sheet: pickSavePath hands out a marked path and the writes below finish the job.
  */
 import { platform as desktop } from "./desktop";
-import { appFolder, exportToFiles, keepPicked } from "./desktop-ios";
+import { appFolder, exportToFiles, keepPicked, resetPageScroll } from "./desktop-ios";
 import { hasTauri } from "./env";
 import type { Platform } from "./types";
 
@@ -51,6 +51,7 @@ export const platform: Platform = {
     return keepPicked(pickedPath(p)).catch(() => pickedPath(p));
   },
   appFolder,
+  resetPageScroll,
   pickFolder: async () => null,
   pickSavePath: async (defaultPath) => EXPORT + (defaultPath.split(/[\\/]/).pop() || "file"),
   writeText: async (path, contents, keepBackup) => {

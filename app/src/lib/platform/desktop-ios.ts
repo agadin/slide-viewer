@@ -32,3 +32,9 @@ export async function appFolder(): Promise<string> {
   const { documentDir } = await import("@tauri-apps/api/path");
   return documentDir();
 }
+
+/** Put the web view back at the top left after the keyboard moved it (Rust: reset_page_scroll). */
+export async function resetPageScroll(): Promise<void> {
+  const { invoke } = await import("@tauri-apps/api/core");
+  await invoke("reset_page_scroll");
+}
