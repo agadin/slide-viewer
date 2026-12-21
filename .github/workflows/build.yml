@@ -21,8 +21,9 @@ concurrency:
 permissions:
   contents: read
 env:
-  # a small public slide from the OpenSlide test data
-  TEST_SLIDE: https://openslide.cs.cmu.edu/download/openslide-testdata/Aperio/CMU-1-Small-Region.svs
+  # a small public slide from the OpenSlide test data: the copy the iOS app bundles, so CI doesn't
+  # depend on openslide.cs.cmu.edu being up
+  TEST_SLIDE: app/src-tauri/samples/CMU-1-Small-Region.svs
   # and a small .czi, read by libCZI
   TEST_CZI: https://openslide.cs.cmu.edu/download/openslide-testdata/Zeiss/Zeiss-5-SlidePreview-JXR.czi
 jobs:
@@ -61,7 +62,7 @@ jobs:
       - name: Open a slide and render tiles with the fetched libraries
         working-directory: app/src-tauri
         run: |
-          curl -fsSL --retry 3 -o "$RUNNER_TEMP/test.svs" "$TEST_SLIDE"
+          cp "$(git rev-parse --show-toplevel)/$TEST_SLIDE" "$RUNNER_TEMP/test.svs"
           slide="$RUNNER_TEMP/test.svs"
           if [ "${{ matrix.lib }}" = windows ]; then slide="$(cygpath -m "$slide")"; fi
           cargo run --release --example smoke -- "$slide"
@@ -99,9 +100,14 @@ jobs:
         run: npx tauri build --bundles app --config "$(python3 ../tools/mac-bundle-config.py | jq -c '. * {"bundle":{"createUpdaterArtifacts":false}}')"
       - name: Check the bundled libraries, and open slides with only those
         run: |
-          curl -fsSL --retry 3 -o "$RUNNER_TEMP/test.svs" "$TEST_SLIDE"
-          curl -fsSL --retry 3 -o "$RUNNER_TEMP/test.czi" "$TEST_CZI"
-          tools/check-mac-bundle.sh app/src-tauri/target/release/bundle/macos/*.app "$RUNNER_TEMP/test.svs" "$RUNNER_TEMP/test.czi"
+          cp "$(git rev-parse --show-toplevel)/$TEST_SLIDE" "$RUNNER_TEMP/test.svs"
+          slides=("$RUNNER_TEMP/test.svs")
+          if curl -fsSL --retry 3 --max-time 120 -o "$RUNNER_TEMP/test.czi" "$TEST_CZI"; then
+            slides+=("$RUNNER_TEMP/test.czi")
+          else
+            echo "::warning::could not download the .czi test slide; libCZI was not exercised in this run"
+          fi
+          tools/check-mac-bundle.sh app/src-tauri/target/release/bundle/macos/*.app "${slides[@]}"
 
   windows:
     name: Windows installer
@@ -156,7 +162,7 @@ jobs:
           (cd app/src-tauri && cargo build --release --example smoke)
           cp app/src-tauri/target/release/examples/smoke.exe "$dir/"
           mv app/src-tauri/lib "$RUNNER_TEMP/lib-moved"
-          curl -fsSL --retry 3 -o "$RUNNER_TEMP/test.svs" "$TEST_SLIDE"
+          cp "$(git rev-parse --show-toplevel)/$TEST_SLIDE" "$RUNNER_TEMP/test.svs"
           (cd "$dir" && ./smoke.exe "$(cygpath -m "$RUNNER_TEMP/test.svs")")
           mv "$RUNNER_TEMP/lib-moved" app/src-tauri/lib
       - uses: actions/upload-artifact@v7
