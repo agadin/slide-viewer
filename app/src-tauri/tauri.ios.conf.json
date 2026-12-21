@@ -11,6 +11,9 @@
     "iOS": {
       "developmentTeam": "8644223FJ6",
       "minimumSystemVersion": "16.0"
+    },
+    "resources": {
+      "samples/CMU-1-Small-Region.svs": "samples/CMU-1-Small-Region.svs"
     }
   }
 }

@@ -709,6 +709,16 @@ function RecentList() {
   );
 }
 
+/** iPad / iPhone: a small public slide that ships with the app (app/src-tauri/samples), for trying it out */
+async function openSample() {
+  try {
+    const path = await platform.sampleSlide!();
+    await useStore.getState().openSlide(path);
+  } catch (e) {
+    useStore.getState().setUi({ toast: { text: `The sample slide didn't open: ${String(e)}`, kind: "error" } });
+  }
+}
+
 function BrowserEmpty() {
   const error = useStore((s) => s.browser.error);
   // no folders and no fixed library (the iPad app, for now): one slide at a time from the file picker
@@ -720,6 +730,11 @@ function BrowserEmpty() {
         {platform.can.openFile && (
           <button className="btn light" onClick={() => void openSingleFile()}>
             Open a Slide…
+          </button>
+        )}
+        {platform.sampleSlide && (
+          <button className="btn ghost" onClick={() => void openSample()}>
+            Open the Sample Slide
           </button>
         )}
         {error && <p className="warn small">{error}</p>}

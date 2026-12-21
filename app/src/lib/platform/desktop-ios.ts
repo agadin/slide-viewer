@@ -27,6 +27,12 @@ export async function keepPicked(path: string): Promise<string> {
   return invoke<string>("keep_picked_slide", { path });
 }
 
+/** The bundled sample slide, copied into the app's folder the first time (Rust: sample_slide). */
+export async function sampleSlide(): Promise<string> {
+  const { invoke } = await import("@tauri-apps/api/core");
+  return invoke<string>("sample_slide");
+}
+
 /** The app's own folder (Documents): Files ▸ On My iPad ▸ Slide Viewer. */
 export async function appFolder(): Promise<string> {
   const { documentDir } = await import("@tauri-apps/api/path");

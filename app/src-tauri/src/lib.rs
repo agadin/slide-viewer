@@ -496,6 +496,18 @@ fn keep_picked_slide(app: tauri::AppHandle, path: String) -> Result<String, Stri
     files::keep_picked(Path::new(&path), &docs).map(|p| p.to_string_lossy().to_string()).map_err(|e| e.to_string())
 }
 
+/// iPad / iPhone: the bundled sample slide (samples/README.md), copied into the app's own folder the first
+/// time so it opens like any picked slide and its pins and shapes are saved next to it.
+#[tauri::command]
+fn sample_slide(app: tauri::AppHandle) -> Result<String, String> {
+    let src = app
+        .path()
+        .resolve("samples/CMU-1-Small-Region.svs", tauri::path::BaseDirectory::Resource)
+        .map_err(|e: tauri::Error| e.to_string())?;
+    let docs = app.path().document_dir().map_err(|e: tauri::Error| e.to_string())?;
+    files::copy_sample(&src, &docs.join("Sample - CMU-1-Small-Region.svs")).map(|p: std::path::PathBuf| p.to_string_lossy().to_string()).map_err(|e: std::io::Error| e.to_string())
+}
+
 /// iPad: let the page run under the status bar and home indicator (it pads itself with
 /// env(safe-area-inset-*)), so no white strips show there, and stop the page itself from scrolling or
 /// bouncing (the viewer handles pans and zooms).
@@ -635,6 +647,7 @@ pub fn run() {
             save_png,
             path_exists,
             keep_picked_slide,
+            sample_slide,
             reset_page_scroll,
             // windows
             open_preferences,

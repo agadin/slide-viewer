@@ -12,6 +12,8 @@ Look at histology slides (NDPI and SVS) on your iPad or iPhone. Zoom from the wh
 
 Tap **Slides**, then **Open a Slide…**, and pick the slide in Files. The app keeps a copy in its own folder, and the slide appears under **Recently Opened**. Next time, open it from there with one tap. More in [On the iPad](browser.md#on-the-ipad).
 
+No slides yet? Tap **Open the Sample Slide**. It's a small public slide of skin that comes with the app.
+
 ## Move around
 
 - **Drag** with one finger to move the slide. **Pinch** to zoom.
