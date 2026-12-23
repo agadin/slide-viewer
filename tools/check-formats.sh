@@ -16,6 +16,7 @@ if [ $# -eq 0 ]; then
        -o -iname '*.lif' \
        -o -iname '*.bif' -o -iname '*.vms' -o -iname '*.czi' -o -iname '*.zvi' -o -iname '*.oir' -o -iname '*.nd2' -o -iname '*.avs' -o -iname '*.vsi' -o -iname '*.jpg' -o -iname '*.jpeg' \
        -o -iname '*.png' -o -iname '*.bmp' -o -iname '*.webp' -o -iname 'DCM_0.dcm' \) -not -path '*Hamamatsu-vms*/*.jpg' | sort)
+  [ ${#files[@]} -gt 0 ] || { echo "FAIL  no samples in test-data/formats (tools/fetch-format-samples.py)"; exit 1; }
   set -- "${files[@]}"
 fi
 # one line of the backend's JSON info -> "vendor | WxH | mpp | calibrated | z-planes"
