@@ -163,6 +163,9 @@ struct AnnotationPaths {
     /// app-data copy used when the slide's folder is read-only
     fallback: String,
     fallback_exists: bool,
+    /// when each was last saved (ms since the Unix epoch)
+    primary_modified_ms: Option<u64>,
+    fallback_modified_ms: Option<u64>,
 }
 
 #[tauri::command]
@@ -184,9 +187,24 @@ fn annotation_paths(app: tauri::AppHandle, slide_path: String) -> Result<Annotat
         primary_exists: Path::new(&primary).exists(),
         primary_writable: !picked_copy && files::dir_writable(dir),
         fallback_exists: Path::new(&fallback).exists(),
+        primary_modified_ms: files::modified_ms(Path::new(&primary)),
+        fallback_modified_ms: files::modified_ms(Path::new(&fallback)),
         primary,
         fallback,
     })
+}
+
+/// Two different annotation files for one slide: keep the one the student didn't choose (files::set_aside).
+/// `which`: "slide" for the file next to the slide, "app" for the copy in the app's data folder.
+#[tauri::command]
+fn set_aside_annotations(app: tauri::AppHandle, slide_path: String, which: String) -> Result<(), String> {
+    let paths = annotation_paths(app, slide_path)?;
+    let from = match which.as_str() {
+        "slide" => &paths.primary,
+        "app" => &paths.fallback,
+        _ => return Err(format!("unknown annotation file: {which}")),
+    };
+    files::set_aside(Path::new(from), Path::new(&paths.fallback)).map(|_| ()).map_err(|e| format!("{from}: {e}"))
 }
 
 // ------------------------------------------------------------------ generic files (shared)
@@ -638,6 +656,7 @@ pub fn run() {
             slide_thumbnail,
             // annotation files (annotations)
             annotation_paths,
+            set_aside_annotations,
             // generic files
             list_files,
             read_text,

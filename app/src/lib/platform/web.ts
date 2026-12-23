@@ -252,6 +252,8 @@ export function createWebPlatform(o: WebPlatformOptions): Platform {
       const primaryExists = (await store().get(await keyOf(primary))) !== undefined;
       return { primary, primaryExists, primaryWritable: true, fallback: primary, fallbackExists: false };
     },
+    // the browser keeps one copy per slide, so there is never a second one to set aside
+    setAsideAnnotations: async () => {},
     async listFiles(dir, suffixes = []) {
       const l = await loadLibrary();
       const d = dir.replace(/\/+$/, "");

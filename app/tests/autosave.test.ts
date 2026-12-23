@@ -3,6 +3,7 @@
 // window.__TAURI_INTERNALS__ whose reads and writes can be held, so that things can happen "meanwhile".
 import { JSDOM } from "jsdom";
 import { eq, ok, test } from "./harness";
+import { answerCopies, newerCopy, useCopies, type CopyChoice } from "../src/lib/copies";
 import { useStore } from "../src/lib/store";
 import { platform } from "../src/lib/backend";
 import { exportNdpa, importNdpaFile, importNdpaText, loadAnnotationFile, saveNow } from "../src/lib/autosave";
@@ -26,6 +27,9 @@ interface Host {
   beforePaths: (slide: string) => unknown;
   beforeRead: (path: string) => unknown;
   beforeWrite: (path: string) => unknown;
+  beforeSetAside: (which: string) => unknown;
+  /** annotation files kept under a new name: which one, and its contents */
+  setAside: [string, string][];
   /** what the save dialog answers, and how it was asked */
   picked: string | null;
   asked: { defaultPath?: string; filters?: { extensions: string[] }[] }[];
@@ -44,7 +48,7 @@ const appDataOf = (slide: string) => `/appdata/${slide.replace(/\//g, "_")}.ndpa
 async function withHost(fn: (h: Host) => Promise<void>, opts: { web?: boolean } = {}) {
   const h: Host = {
     files: new Map(), readOnly: new Set(), locked: new Set(), writes: [],
-    beforePaths: () => {}, beforeRead: () => {}, beforeWrite: () => {},
+    beforePaths: () => {}, beforeRead: () => {}, beforeWrite: () => {}, beforeSetAside: () => {}, setAside: [],
     picked: null, asked: [], agree: true, questions: [], downloads: [],
   };
   let nextId = 9000;
@@ -73,6 +77,15 @@ async function withHost(fn: (h: Host) => Promise<void>, opts: { web?: boolean } 
         if (a.keepBackup && old !== undefined) h.files.set(`${path}.bak`, old);
         h.files.set(path, a.contents as string);
         h.writes.push(path);
+        return null;
+      }
+      case "set_aside_annotations": {
+        await h.beforeSetAside(a.which as string);
+        const s = a.slidePath as string, from = a.which === "app" ? appDataOf(s) : primaryOf(s);
+        const text = h.files.get(from);
+        if (text === undefined) throw new Error("not found");
+        h.setAside.push([a.which as string, text]);
+        if (a.which === "app") h.files.delete(from);
         return null;
       }
       case "plugin:dialog|save":
@@ -683,4 +696,141 @@ test("autosave and both exports keep XML the app doesn't know", async () => {
       ok(!!saved?.includes(unknown), `${where}: the saved file has it`);
       eq(inXml(saved)[0], ["teacher", "mine"], `${where}: with both pins`);
     }, { web });
+});
+
+// ---------------------------------------------------------------- two different files for one slide
+
+/** open a slide that has two files, check that the student is asked, and answer */
+async function openAsking(slide: string, choice: CopyChoice) {
+  await useStore.getState().openSlide(slide);
+  const loading = loadAnnotationFile(slide);
+  for (let i = 0; i < 50 && !useCopies.getState().pending; i++) await new Promise((r) => setTimeout(r, 1));
+  const q = useCopies.getState().pending;
+  answerCopies(choice);
+  await loading;
+  return q;
+}
+
+test("two files: work saved in app data while the slide's file was locked is offered, not hidden", async () => {
+  await withHost(async (h) => {
+    h.files.set(primaryOf(A), ndpa(["1"]));
+    h.locked.add(primaryOf(A));
+    await open(A);
+    pin("mine");
+    await saveNow();
+    eq(inFile(h, appDataOf(A))[0], ["1", "mine"], "the locked file sends the work to app data");
+    await open(B);
+    h.locked.clear();
+    const old = h.files.get(primaryOf(A))!, work = h.files.get(appDataOf(A))!;
+    const q = await openAsking(A, "app");
+    eq([q?.slidePath, q?.slide.count, q?.app.count], [A, 1, 2], "coming back, the student is asked, with what each file holds");
+    eq([shown(), ann().save, ann().filePath], [["1", "mine"], "dirty", primaryOf(A)], "the app's copy is shown, still to be saved next to the slide");
+    eq(h.setAside, [["slide", old]], "the slide's file is kept before it is replaced");
+    await saveNow();
+    eq(inFile(h, primaryOf(A))[0], ["1", "mine"], "saved next to the slide");
+    eq([h.setAside[1], h.files.has(appDataOf(A))], [["app", work], false], "the app's copy has done its job: set aside, not deleted");
+    await open(B);
+    await open(A);
+    eq([shown(), useCopies.getState().pending], [["1", "mine"], null], "next time there's nothing to ask");
+  });
+});
+
+test("two files: choosing the one next to the slide keeps the other, and later saves can't write over it", async () => {
+  await withHost(async (h) => {
+    h.files.set(primaryOf(A), ndpa(["slide"]));
+    const work = ndpa(["app"]);
+    h.files.set(appDataOf(A), work);
+    await openAsking(A, "slide");
+    eq([shown(), ann().save], [["slide"], "idle"], "the slide's file is shown, nothing to save");
+    eq([h.setAside, h.files.has(appDataOf(A)), h.writes], [[["app", work]], false, []], "the app's copy is set aside at once");
+  });
+  await withHost(async (h) => {
+    h.files.set(primaryOf(A), ndpa(["slide"]));
+    const work = ndpa(["app"]);
+    h.files.set(appDataOf(A), work);
+    h.beforeSetAside = () => Promise.reject(new Error("no"));
+    await openAsking(A, "slide");
+    h.locked.add(primaryOf(A));
+    pin("new");
+    await saveNow();
+    eq([ann().save, h.files.get(appDataOf(A))], ["error", work], "it couldn't be set aside: the save fails rather than write over it");
+    h.beforeSetAside = () => {};
+    await saveNow();
+    eq([ann().save, h.setAside, inFile(h, appDataOf(A))[0]], ["saved", [["app", work]], ["slide", "new"]], "once it can be, the work is saved");
+  });
+});
+
+test("two files: the slide's file is only replaced once a copy of it is safe", async () => {
+  await withHost(async (h) => {
+    const old = ndpa(["slide"]);
+    h.files.set(primaryOf(A), old);
+    h.files.set(appDataOf(A), ndpa(["app"]));
+    h.beforeSetAside = () => Promise.reject(new Error("no"));
+    await openAsking(A, "app");
+    pin("new");
+    await saveNow();
+    eq([h.files.get(primaryOf(A)), inFile(h, appDataOf(A))[0]], [old, ["app", "new"]], "no copy: it's left alone and the work stays in app data");
+    ok(!!useAnnUi.getState().notice, "the panel says so");
+  });
+});
+
+test("two files: no question when they're the same, or when one can't be read", async () => {
+  await withHost(async (h) => {
+    h.files.set(primaryOf(A), ndpa(["1"]));
+    h.files.set(appDataOf(A), ndpa(["1"]));
+    await open(A);
+    eq([shown(), h.setAside.length, h.files.has(appDataOf(A))], [["1"], 1, false], "the same: the spare copy is put away");
+
+    h.files.set(primaryOf(B), BROKEN);
+    h.files.set(appDataOf(B), ndpa(["app"]));
+    await open(B);
+    pin("new");
+    await saveNow();
+    eq([h.files.get(primaryOf(B)), inFile(h, appDataOf(B))[0]], [BROKEN, ["app", "new"]], "the slide's file can't be read: the app's copy is used and the broken one left alone");
+    ok(!!useAnnUi.getState().notice, "the panel says so");
+
+    const C = "/s/C.ndpi";
+    h.files.set(primaryOf(C), ndpa(["slide"]));
+    h.files.set(appDataOf(C), BROKEN);
+    await open(C);
+    eq([shown(), useAnnUi.getState().loadError], [["slide"], null], "the app's copy can't be read: the slide's file is used");
+    h.locked.add(primaryOf(C));
+    h.setAside.length = 0;
+    pin("new");
+    await saveNow();
+    eq(h.setAside, [["app", BROKEN]], "and the unreadable copy is kept when a save has to go to app data");
+  });
+});
+
+test("two files: with no file next to the slide, the app's copy moves there on the first save", async () => {
+  await withHost(async (h) => {
+    h.files.set(appDataOf(A), ndpa(["app"]));
+    await open(A);
+    eq([shown(), ann().save], [["app"], "idle"], "shown without a question");
+    pin("new");
+    await saveNow();
+    eq([inFile(h, primaryOf(A))[0], h.files.has(appDataOf(A)), h.setAside.length], [["app", "new"], false, 1], "saved next to the slide; the old copy won't come up later");
+  });
+});
+
+test("two files: opening another slide drops the question and changes neither file", async () => {
+  await withHost(async (h) => {
+    h.files.set(primaryOf(A), ndpa(["slide"]));
+    h.files.set(appDataOf(A), ndpa(["app"]));
+    h.files.set(primaryOf(B), ndpa(["b"]));
+    await useStore.getState().openSlide(A);
+    const loading = loadAnnotationFile(A);
+    for (let i = 0; i < 50 && !useCopies.getState().pending; i++) await new Promise((r) => setTimeout(r, 1));
+    ok(!!useCopies.getState().pending, "asked");
+    await open(B);
+    await loading;
+    eq([shown(), useCopies.getState().pending, h.setAside, h.writes], [["b"], null, [], []], "B is shown, nothing was touched");
+  });
+});
+
+test("two files: the dialog suggests the copy saved last", () => {
+  const c = (modifiedMs: number | null) => ({ count: 1, hasDescription: false, modifiedMs });
+  eq(newerCopy({ slidePath: A, slide: c(2), app: c(1) }), "slide", "the slide's file is newer");
+  eq(newerCopy({ slidePath: A, slide: c(1), app: c(2) }), "app", "the app's copy is newer");
+  eq(newerCopy({ slidePath: A, slide: c(null), app: c(null) }), "app", "unknown: the app's, which only exists because a save went there");
 });

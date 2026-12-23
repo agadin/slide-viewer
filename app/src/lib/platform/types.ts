@@ -99,6 +99,8 @@ export interface Platform {
 
   // ---- files
   annotationPaths(slidePath: string): Promise<AnnotationPaths>;
+  /** keep an .ndpa under a new name in the app's data folder: "app" moves the app's copy there, "slide" copies the file next to the slide */
+  setAsideAnnotations(slidePath: string, which: "slide" | "app"): Promise<void>;
   listFiles(dir: string, suffixes?: string[]): Promise<string[]>;
   readText(path: string, maxBytes?: number): Promise<string>;
   readBytes(path: string): Promise<Uint8Array>;

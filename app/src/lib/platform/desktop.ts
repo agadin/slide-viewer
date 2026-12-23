@@ -73,6 +73,7 @@ export const platform: Platform = {
 
   // ---- files
   annotationPaths: (slidePath: string) => invoke<AnnotationPaths>("annotation_paths", { slidePath }),
+  setAsideAnnotations: (slidePath: string, which: "slide" | "app") => invoke<void>("set_aside_annotations", { slidePath, which }),
   listFiles: (dir: string, suffixes: string[] = []) => invoke<string[]>("list_files", { dir, suffixes }),
   readText: (path: string, maxBytes?: number) => invoke<string>("read_text", { path, maxBytes }),
   readBytes: (path: string) => bytes(invoke<ArrayBuffer>("read_bytes", { path })),
