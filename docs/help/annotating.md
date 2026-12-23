@@ -104,8 +104,18 @@ There's no Save button. A second after each change, the annotations for the slid
 
 - Each save keeps the previous version next to it as `VMS104.ndpi.ndpa.bak`, in case you need to go back.
 - If the slide's folder can't be written to (a read-only course drive, for example), the file goes to the app's own data folder instead and the panel says so. Use **Export Annotations (.ndpa)…** to get a copy.
+- If only the annotation file can't be replaced (another program has it open, for example), the work also goes to the app's data folder. See [Two copies of your annotations](#two-copies-of-your-annotations).
 - If an `.ndpa` file can't be read, the panel says so, and the app won't overwrite it.
 - An `.ndpa` file you were given (by your instructor, or saved from NDP.view2) opens with the slide automatically when it has the matching name. Everything in it is shown, and anything Slide Viewer doesn't understand is kept unchanged when it saves.
+
+### Two copies of your annotations
+
+When Slide Viewer can't replace the file next to the slide, it saves your work in its own data folder. The next time you open that slide, there can be two different sets of annotations, and the app asks which one to use. It shows how many annotations each has and when it was saved.
+
+- **Use the app's copy** shows the work saved in the app and saves it next to the slide again.
+- **Use the slide's file** shows the file in the slide's folder.
+
+The set you don't choose isn't deleted. It is kept in the app's data folder, with "set aside" in its name.
 
 ### In the web version
 

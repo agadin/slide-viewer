@@ -9,6 +9,8 @@
  *  - "Export .ndpa" (menu export_ndpa) writes a copy wherever the user picks (downloads it in the web build);
  *  - "Import .ndpa…" (web build, platform.can.importNdpa) replaces the slide's annotations and
  *    description with an uploaded file's.
+ *  - when there are two different files (next to the slide and in app data), the student chooses (lib/copies.ts);
+ *    the other one is set aside in app data, and an app-data copy that wasn't loaded is never written over.
  * A file that can't be parsed is never overwritten: the panel says so, and Export still works.
  */
 import { useEffect } from "react";
@@ -19,6 +21,7 @@ import { useMenuEvent } from "./menu";
 import { emptyNdpa, loadNdpa, serializeNdpa, type NdpaDocument } from "./ndpa";
 import { useAnnUi } from "./annotations";
 import { downloadBytes } from "./download";
+import { answerCopies, askWhichCopy } from "./copies";
 import type { Annotation, AnnotationPaths } from "./types";
 
 /** largest .ndpa we read (real ones are a few KB; freehand outlines can be bigger) */
@@ -28,14 +31,25 @@ const READ_ONLY_NOTICE = "The slide's folder is read-only, so annotations are sa
 /** iPad: every slide is a copy the picker made, so this is the normal case there: say it briefly, no toast */
 const IPAD_NOTICE = "Saved inside the app. Export .ndpa to share.";
 
-/** which file to read and which to write, given what exists (pure; tested) */
+const UNREADABLE_NOTICE = "The annotation file next to the slide can't be read, so it's left alone. Annotations are saved in the app's data folder.";
+
+/** which file to read and which to write, given what exists (pure; tested); two different files: see loadAnnotationFile */
 export function choosePaths(p: AnnotationPaths): { read: string | null; write: string; fallback: boolean } {
   if (!p.primaryWritable) return { read: p.fallbackExists ? p.fallback : p.primaryExists ? p.primary : null, write: p.fallback, fallback: true };
   return { read: p.primaryExists ? p.primary : p.fallbackExists ? p.fallback : null, write: p.primary, fallback: false };
 }
 
 /** state of the open slide's file (module-level: one slide is open at a time) */
-let ctx: { slidePath: string; fallback: string | null; usingFallback: boolean; blocked: boolean } | null = null;
+let ctx: {
+  slidePath: string;
+  fallback: string | null;
+  usingFallback: boolean;
+  blocked: boolean;
+  /** app data holds a copy that isn't what's on screen: set it aside before writing there */
+  strayCopy: boolean;
+  /** what's on screen came from the app-data copy: once it's saved next to the slide, that copy has done its job */
+  retireCopy: boolean;
+} | null = null;
 let timer: ReturnType<typeof setTimeout> | null = null;
 let saving: Promise<void> | null = null;
 /** counts loads: only the newest one may fill the store (A → B → A starts two loads of A) */
@@ -43,9 +57,21 @@ let loads = 0;
 
 const docOf = () => (useStore.getState().annotations.doc as NdpaDocument | null) ?? emptyNdpa();
 
+type Loaded = ReturnType<typeof loadNdpa>;
+/** read and parse a file; the error instead when that fails */
+async function readNdpa(path: string): Promise<{ text: string; file: Loaded } | { error: unknown }> {
+  try {
+    const text = await backend.readText(path, MAX_NDPA_BYTES);
+    return { text, file: loadNdpa(text) };
+  } catch (error) {
+    return { error };
+  }
+}
+
 /** read the open slide's .ndpa into the store (exported for tests; the hook calls it on every open) */
 export async function loadAnnotationFile(slidePath: string) {
   ctx = null;
+  answerCopies(null); // a question about the slide shown before
   const load = ++loads;
   // another slide was opened meanwhile (or this one again): this load's result is no longer wanted
   const stale = () => load !== loads || useStore.getState().slide.path !== slidePath;
@@ -60,33 +86,69 @@ export async function loadAnnotationFile(slidePath: string) {
     useAnnUi.setState({ loadError: `${saveError}. New annotations can be saved with Export .ndpa.` }); // the panel shows this one
     return;
   }
-  const { read, write, fallback } = choosePaths(paths);
+  let { read, write, fallback } = choosePaths(paths);
   let doc: NdpaDocument = emptyNdpa();
   let items: Annotation[] = [];
   let blocked = false;
-  if (read) {
-    try {
-      const r = loadNdpa(await backend.readText(read, MAX_NDPA_BYTES));
-      doc = r.doc;
-      items = r.items;
-    } catch (e) {
+  let result = read ? await readNdpa(read) : null;
+  if (stale()) return;
+  let strayCopy = paths.fallbackExists && read !== paths.fallback;
+  let notice = READ_ONLY_NOTICE;
+  let unsaved = false; // the app's copy was chosen: write it next to the slide
+  if (result && strayCopy && paths.primaryWritable) {
+    const app = await readNdpa(paths.fallback);
+    if (stale()) return;
+    const useApp = () => {
+      result = app;
+      read = paths.fallback;
+      strayCopy = false;
+    };
+    const stayInAppData = (why: string) => {
+      write = paths.fallback;
+      fallback = true;
+      notice = why;
+    };
+    if ("error" in app) {
+      // only the file next to the slide can be used; strayCopy keeps the other one from being written over
+    } else if ("error" in result) {
+      useApp();
+      stayInAppData(UNREADABLE_NOTICE);
+    } else {
+      const info = (f: Loaded, modifiedMs?: number | null) => ({ count: f.items.length, hasDescription: !!f.doc.description.trim(), modifiedMs: modifiedMs ?? null });
+      const choice =
+        app.text === result.text
+          ? "slide"
+          : await askWhichCopy({ slidePath, slide: info(result.file, paths.primaryModifiedMs), app: info(app.file, paths.fallbackModifiedMs) });
+      if (stale() || !choice) return;
+      const kept = await backend.setAsideAnnotations(slidePath, choice === "app" ? "slide" : "app").then(() => true, () => false);
       if (stale()) return;
-      blocked = true;
-      useAnnUi.setState({ loadError: `Couldn't read ${backend.basename(read)} (${e instanceof Error ? e.message : e}). It won't be overwritten; new annotations can be saved with Export .ndpa.` });
+      if (choice === "app") {
+        useApp();
+        // the file next to the slide is only replaced once a copy of it is safe
+        if (kept) unsaved = true;
+        else stayInAppData("Couldn't keep a copy of the annotation file next to the slide, so it's left alone. Annotations are saved in the app's data folder.");
+      } else if (kept) strayCopy = false;
     }
   }
-  if (stale()) return;
-  ctx = { slidePath, fallback: paths.fallback, usingFallback: fallback, blocked };
+  if (result && "error" in result) {
+    const e = result.error;
+    blocked = true;
+    useAnnUi.setState({ loadError: `Couldn't read ${backend.basename(read!)} (${e instanceof Error ? e.message : e}). It won't be overwritten; new annotations can be saved with Export .ndpa.` });
+  } else if (result) {
+    doc = result.file.doc;
+    items = result.file.items;
+  }
+  ctx = { slidePath, fallback: paths.fallback, usingFallback: fallback, blocked, strayCopy, retireCopy: read === paths.fallback && write !== paths.fallback };
   if (fallback && backend.platform.target === "ios") useAnnUi.setState({ notice: IPAD_NOTICE });
   else if (fallback) {
-    useAnnUi.setState({ notice: READ_ONLY_NOTICE });
-    useStore.getState().setUi({ toast: { text: "Read-only folder: annotations are saved in the app's data folder.", kind: "info" } });
+    useAnnUi.setState({ notice });
+    useStore.getState().setUi({ toast: { text: notice === READ_ONLY_NOTICE ? "Read-only folder: annotations are saved in the app's data folder." : notice, kind: "info" } });
   }
   const a = useStore.getState().annotations;
   // anything drawn while the file was loading is kept (appended)
   // a description typed while the file was loading wins over the file's
   const description = a.description || doc.description;
-  const dirty = a.items.length > 0 || description !== doc.description;
+  const dirty = unsaved || a.items.length > 0 || description !== doc.description;
   useStore.getState().setAnnotations({ items: [...items, ...a.items], doc, description, filePath: write, undo: [], redo: [], save: dirty ? "dirty" : "idle", saveError: null });
   // a slide that comes with a description opens on it; the Description tab only exists when there is one
   const ui = useStore.getState().ui;
@@ -115,10 +177,19 @@ export async function saveNow(): Promise<void> {
     let path = a.filePath!;
     try {
       await backend.writeText(path, xml, true);
+      if (c.retireCopy) {
+        // if this fails, the copy stays and the student is asked next time
+        c.retireCopy = false;
+        await backend.setAsideAnnotations(c.slidePath, "app").catch(() => {});
+      }
     } catch (e) {
       // e.g. the file itself is read-only: keep the work in app data and say so
       if (!c.usingFallback && c.fallback) {
         path = c.fallback;
+        if (c.strayCopy) {
+          await backend.setAsideAnnotations(c.slidePath, "app");
+          c.strayCopy = false;
+        }
         await backend.writeText(path, xml, true);
         c.usingFallback = true;
         if (useStore.getState().slide.path === c.slidePath) {

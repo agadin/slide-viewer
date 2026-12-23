@@ -881,6 +881,38 @@ mod tests {
         let _ = fs::remove_dir_all(&d);
     }
 
+    /// Annotations both next to the slide and in app data: the first in a folder we can write to (the app asks
+    /// when the slide is opened), the second in a read-only one.
+    #[test]
+    fn annotations_in_both_places() {
+        let (root, fb) = (tmpdir("both"), tmpdir("both-fb"));
+        let slide = root.join("a.svs");
+        touch(&slide, b"x");
+        let primary = files::primary_annotation_path(&slide.to_string_lossy());
+        let fallback = files::fallback_annotation_path(&fb, &slide.to_string_lossy());
+        touch(Path::new(&primary), b"<annotations><ndpviewstate/></annotations>");
+        touch(Path::new(&fallback), b"<annotations><ndpviewstate/><ndpviewstate/></annotations>");
+        let found = || {
+            let r = scan_folder(&root.to_string_lossy(), &fb, &|_| {}).unwrap();
+            (r.entries[0].annotation_path.clone().unwrap(), r.entries[0].annotation_count)
+        };
+        assert_eq!(found(), (primary, Some(1)));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&root, fs::Permissions::from_mode(0o555)).unwrap();
+            let root_user = fs::write(root.join("probe"), b"").is_ok(); // root can write anywhere
+            let got = found();
+            fs::set_permissions(&root, fs::Permissions::from_mode(0o755)).unwrap();
+            if !root_user {
+                assert_eq!(got, (fallback, Some(2)));
+            }
+        }
+        for d in [root, fb] {
+            let _ = fs::remove_dir_all(d);
+        }
+    }
+
     #[test]
     fn counts_ndpa() {
         let d = tmpdir("count");

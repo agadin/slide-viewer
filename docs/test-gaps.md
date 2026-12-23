@@ -104,11 +104,10 @@ Tests (`app/tests/colour-sampler.test.ts`):
 
 Needs a decision:
 
-- [ ] O1. **Work saved in app data can be hidden, then overwritten.** When the `.ndpa` next to a slide can't be
-  replaced (open in another program, say) but its folder is writable, new work goes to app data. Reopening the
-  slide reads the old file next to it, and later saves can replace the app-data copy. Suggested: when both
-  exist, ask which to use. `annotation_for` in `scan.rs` makes the same choice for the folder list and has no
-  test for it.
+- [x] O1. **Work saved in app data can be hidden, then overwritten.** Fixed: when the slide's folder is writable and
+  both files exist and differ, the student chooses; the other file is set aside in app data, and a copy that
+  wasn't loaded is never written over (`copies.ts`, `autosave.ts`, `files::set_aside`). `annotation_for` in
+  `scan.rs` has a test now.
 - [ ] O2. "Download all first" goes on to remove everything when the browser refused to save the last edit.
 - [ ] O3. Colour names that mislead: strong dark reds (`#B22222`) are "brown", sienna (`#A0522D`) is "red", and in
   Simple `#D664AA` is "purple" and coral (`#FF7F50`) is "light pink". Suggested first: "brown" only for dull reds.

@@ -412,6 +412,26 @@ async function axeScreens(ctx, page) {
     await sleep(1500);
     await audit(page, "slide open, annotations panel");
 
+    if (!WEB) {
+      // two different .ndpa files for the slide: the student chooses (Esc doesn't dismiss it)
+      await page.evaluate(async () => {
+        const { askWhichCopy } = await window.__svMod("/src/lib/copies.ts");
+        const { useStore } = await window.__svMod("/src/lib/store.ts");
+        const slidePath = useStore.getState().slide.path;
+        void askWhichCopy({ slidePath, slide: { count: 1, hasDescription: false, modifiedMs: 1e12 }, app: { count: 2, hasDescription: true, modifiedMs: 2e12 } }).then((c) => (window.__copy = c));
+      });
+      await page.waitForSelector(".sv-expiry");
+      await sleep(200);
+      check(await page.evaluate(() => document.activeElement?.textContent === "Use the app's copy"), "two copies: the focus starts on the newer one");
+      await audit(page, "two copies dialog");
+      await shot(page, "two-copies");
+      await page.keyboard.press("Escape");
+      check((await page.locator(".sv-expiry").count()) === 1, "two copies: Esc doesn't dismiss the question");
+      await page.keyboard.press("Enter");
+      await sleep(100);
+      check(await page.evaluate(() => window.__copy === "app" && !document.querySelector(".sv-expiry")), "two copies: Enter chooses it and closes the dialog");
+    }
+
     if (WEB) {
       // the web build: the library menu (Download All Annotations), the footer's Download all, the expiry dialog
       check((await page.getByRole("button", { name: /Download all annotations/i }).count()) === 1, "web: the slide list offers Download all (Kidney has a pin)");

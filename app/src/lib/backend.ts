@@ -44,6 +44,8 @@ export const slideThumbnail = (path: string, maxPx = 256) => platform.slideThumb
 
 // ---- annotation files (annotations)
 export const annotationPaths = (slidePath: string) => platform.annotationPaths(slidePath);
+/** keep an .ndpa under a new name in the app's data folder (see Platform) */
+export const setAsideAnnotations = (slidePath: string, which: "slide" | "app") => platform.setAsideAnnotations(slidePath, which);
 
 // ---- generic files
 export const listFiles = (dir: string, suffixes: string[] = []) => platform.listFiles(dir, suffixes);

@@ -104,6 +104,38 @@ pub fn fallback_annotation_path(fallback_dir: &Path, slide_path: &str) -> String
         .to_string()
 }
 
+/// When the file was last changed, ms since the Unix epoch (None: no such file, or unknown).
+pub fn modified_ms(path: &Path) -> Option<u64> {
+    let t = std::fs::metadata(path).ok()?.modified().ok()?;
+    Some(t.duration_since(std::time::UNIX_EPOCH).ok()?.as_millis() as u64)
+}
+
+/// Keep an annotation file the student chose not to use, under a new name beside `app_copy` (the slide's file
+/// in the app's data folder): `VMS104.ndpi.ndpa` → `VMS104.ndpi (set aside 1).ndpa`. The app's own copy is
+/// moved there; any other file (the one next to the slide) is copied and left as it is. A copy with the same
+/// contents already there is used again. Never writes over a file.
+pub fn set_aside(from: &Path, app_copy: &Path) -> std::io::Result<PathBuf> {
+    let contents = std::fs::read(from)?;
+    let dir = app_copy.parent().unwrap_or(Path::new("."));
+    let stem = app_copy.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "slide".into());
+    std::fs::create_dir_all(dir)?;
+    for n in 1..10_000 {
+        let to = dir.join(format!("{stem} (set aside {n}).ndpa"));
+        if to.exists() {
+            if std::fs::read(&to)? != contents {
+                continue;
+            }
+        } else {
+            write_atomic(&to.to_string_lossy(), &contents, false).map_err(std::io::Error::other)?;
+        }
+        if from == app_copy {
+            std::fs::remove_file(from)?;
+        }
+        return Ok(to);
+    }
+    Err(std::io::Error::other("too many copies set aside"))
+}
+
 /// iPad: where a picked slide's annotations go. The picker hands over a copy in the app's temporary folder,
 /// and the app's folders move whenever the app is updated, so the folder can't be part of the key (as it is
 /// in fallback_annotation_path): `<fallback_dir>/picked/<slide file name>.ndpa`. Two picked slides with the
@@ -356,6 +388,30 @@ mod tests {
                 assert_eq!(std::fs::read(&rp).unwrap(), b"keep");
             }
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn files_not_chosen_are_set_aside() {
+        let dir = std::env::temp_dir().join(format!("sv-aside-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (slide, app) = (dir.join("slides").join("A.ndpi.ndpa"), dir.join("app").join("A.ndpi.ndpa"));
+        std::fs::create_dir_all(slide.parent().unwrap()).unwrap();
+        std::fs::write(&slide, "slide").unwrap();
+        // the slide's file is copied (the app folder is made when needed)
+        let first = set_aside(&slide, &app).unwrap();
+        assert_eq!(first, dir.join("app").join("A.ndpi (set aside 1).ndpa"));
+        assert_eq!((std::fs::read(&first).unwrap(), std::fs::read(&slide).unwrap()), (b"slide".to_vec(), b"slide".to_vec()));
+        assert_eq!(set_aside(&slide, &app).unwrap(), first, "the same contents aren't kept twice");
+        // the app's copy is moved, under a name of its own
+        std::fs::write(&app, "app").unwrap();
+        let second = set_aside(&app, &app).unwrap();
+        assert_eq!(second, dir.join("app").join("A.ndpi (set aside 2).ndpa"));
+        assert_eq!((std::fs::read(&second).unwrap(), std::fs::read(&first).unwrap()), (b"app".to_vec(), b"slide".to_vec()));
+        assert!(!app.exists());
+        assert!(set_aside(&app, &app).is_err(), "nothing there to keep");
+        assert!(modified_ms(&slide).unwrap() > 1_600_000_000_000);
+        assert_eq!(modified_ms(&app), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

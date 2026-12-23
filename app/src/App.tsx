@@ -27,6 +27,7 @@ import { useAnnotationFile } from "./lib/autosave";
 import { useAnnouncements } from "./lib/announce"; // a11y(semantics)
 import { useAnnotationRetention } from "./lib/retention";
 import { ExpiryDialog } from "./components/ExpiryDialog";
+import { CopiesDialog } from "./components/CopiesDialog";
 
 const TABS: { id: PanelTab; label: string }[] = [
   { id: "description", label: "Description" },
@@ -163,6 +164,7 @@ export default function App() {
       {ui.toast && <div className={`sv-toast ${ui.toast.kind}`} role="status">{ui.toast.text}</div>}
       {ui.settingsOpen && prefsFallback && <SettingsDialog onClose={() => setUi({ settingsOpen: false })} />}
       {platform.can.annotationExpiry && <ExpiryDialog />}
+      <CopiesDialog />
     </div>
   );
 }

@@ -102,6 +102,9 @@ export interface AnnotationPaths {
   primaryWritable: boolean;
   fallback: string;
   fallbackExists: boolean;
+  /** when each was last saved (ms since 1970); null or missing: unknown */
+  primaryModifiedMs?: number | null;
+  fallbackModifiedMs?: number | null;
 }
 
 // ---------------------------------------------------------------- annotations
