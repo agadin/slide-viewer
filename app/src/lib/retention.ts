@@ -132,6 +132,8 @@ export async function answerExpiry(downloadFirst: boolean): Promise<void> {
   const st = useStore.getState();
   let removed = 0;
   try {
+    // the open slide's latest edits belong in the .zip, and a save still under way must not land after the removal
+    await st.flushAll();
     removed = await expireNow(downloadFirst);
   } catch (e) {
     st.setUi({ toast: { text: `Couldn't remove the old annotations: ${e instanceof Error ? e.message : e}`, kind: "error" } });

@@ -7,7 +7,8 @@
  *    with a .bak (writeText(path, xml, true)); a failed write next to the slide falls back to app data;
  *  - registers a flusher so slide switches, quit and updates never lose edits;
  *  - "Export .ndpa" (menu export_ndpa) writes a copy wherever the user picks (downloads it in the web build);
- *  - "Import .ndpa…" (web build, platform.can.importNdpa) replaces the slide's annotations with an uploaded file.
+ *  - "Import .ndpa…" (web build, platform.can.importNdpa) replaces the slide's annotations and
+ *    description with an uploaded file's.
  * A file that can't be parsed is never overwritten: the panel says so, and Export still works.
  */
 import { useEffect } from "react";
@@ -37,18 +38,26 @@ export function choosePaths(p: AnnotationPaths): { read: string | null; write: s
 let ctx: { slidePath: string; fallback: string | null; usingFallback: boolean; blocked: boolean } | null = null;
 let timer: ReturnType<typeof setTimeout> | null = null;
 let saving: Promise<void> | null = null;
+/** counts loads: only the newest one may fill the store (A → B → A starts two loads of A) */
+let loads = 0;
 
 const docOf = () => (useStore.getState().annotations.doc as NdpaDocument | null) ?? emptyNdpa();
 
 /** read the open slide's .ndpa into the store (exported for tests; the hook calls it on every open) */
 export async function loadAnnotationFile(slidePath: string) {
   ctx = null;
+  const load = ++loads;
+  // another slide was opened meanwhile (or this one again): this load's result is no longer wanted
+  const stale = () => load !== loads || useStore.getState().slide.path !== slidePath;
   useAnnUi.setState({ hidden: [], notice: null, loadError: null, jump: null, revealed: [], showLinkOnly: false });
   let paths: AnnotationPaths;
   try {
     paths = await backend.annotationPaths(slidePath);
   } catch (e) {
-    useStore.getState().setAnnotations({ saveError: `Can't find where to save annotations: ${e}` });
+    if (stale()) return;
+    const saveError = `Can't find where to save annotations: ${e}`;
+    useStore.getState().setAnnotations({ saveError });
+    useAnnUi.setState({ loadError: `${saveError}. New annotations can be saved with Export .ndpa.` }); // the panel shows this one
     return;
   }
   const { read, write, fallback } = choosePaths(paths);
@@ -61,11 +70,12 @@ export async function loadAnnotationFile(slidePath: string) {
       doc = r.doc;
       items = r.items;
     } catch (e) {
+      if (stale()) return;
       blocked = true;
       useAnnUi.setState({ loadError: `Couldn't read ${backend.basename(read)} (${e instanceof Error ? e.message : e}). It won't be overwritten; new annotations can be saved with Export .ndpa.` });
     }
   }
-  if (useStore.getState().slide.path !== slidePath) return; // another slide was opened meanwhile
+  if (stale()) return;
   ctx = { slidePath, fallback: paths.fallback, usingFallback: fallback, blocked };
   if (fallback && backend.platform.target === "ios") useAnnUi.setState({ notice: IPAD_NOTICE });
   else if (fallback) {
@@ -86,7 +96,8 @@ export async function loadAnnotationFile(slidePath: string) {
 
 /** write the current annotations now (no-op when nothing changed) */
 export async function saveNow(): Promise<void> {
-  if (saving) await saving.catch(() => {});
+  // "while": when two callers wait for the same save, the first to go on starts the next one
+  while (saving) await saving.catch(() => {});
   if (timer) {
     clearTimeout(timer);
     timer = null;
@@ -110,8 +121,10 @@ export async function saveNow(): Promise<void> {
         path = c.fallback;
         await backend.writeText(path, xml, true);
         c.usingFallback = true;
-        useAnnUi.setState({ notice: `Couldn't save next to the slide (${e}). Annotations are saved in the app's data folder instead.` });
-        if (useStore.getState().slide.path === c.slidePath) useStore.getState().setAnnotations({ filePath: path });
+        if (useStore.getState().slide.path === c.slidePath) {
+          useAnnUi.setState({ notice: `Couldn't save next to the slide (${e}). Annotations are saved in the app's data folder instead.` });
+          useStore.getState().setAnnotations({ filePath: path });
+        }
       } else throw e;
     }
   })();
@@ -133,7 +146,7 @@ export async function exportNdpa(): Promise<void> {
   if (!st.slide.path) return;
   const name = `${backend.basename(st.slide.path)}.ndpa`;
   if (!backend.platform.can.saveToDisk) {
-    downloadBytes(name, new TextEncoder().encode(serializeNdpa(docOf(), st.annotations.items)), "application/xml");
+    downloadBytes(name, new TextEncoder().encode(serializeNdpa(docOf(), st.annotations.items, st.annotations.description)), "application/xml");
     st.setUi({ toast: { text: `Downloaded ${name}`, kind: "info" } });
     return;
   }
@@ -151,9 +164,9 @@ export async function exportNdpa(): Promise<void> {
 
 /**
  * "Import .ndpa…" (platform.can.importNdpa: annotations live in the browser): replace the open slide's
- * annotations with the file's. The file's XML becomes the document, so everything in it is kept when
- * saving; the undo history is cleared (its items belong to the old document). Returns false when cancelled
- * or the file can't be read.
+ * annotations and description with the file's. The file's XML becomes the document, so everything in it is kept when
+ * saving; the undo history is cleared (its items belong to the old document). Asks first when annotations or
+ * a different description would be lost. Returns false when cancelled or the file can't be read.
  */
 export async function importNdpaText(text: string, name: string): Promise<boolean> {
   const st = useStore.getState();
@@ -167,12 +180,24 @@ export async function importNdpaText(text: string, name: string): Promise<boolea
     return false;
   }
   const n = st.annotations.items.length;
-  const what = (k: number) => `${k} annotation${k === 1 ? "" : "s"}`;
-  if (n && typeof confirm === "function" && !confirm(`Replace the ${what(n)} on this slide with the ${what(r.items.length)} in ${name}?`)) return false;
-  if (ctx && ctx.slidePath === st.slide.path) ctx.blocked = false;
-  useAnnUi.setState({ hidden: [], loadError: null, jump: null });
-  st.setAnnotations({ items: r.items, doc: r.doc, selection: [], undo: [], redo: [], save: "dirty", saveError: null });
-  st.setUi({ toast: { text: `Imported ${what(r.items.length)} from ${name}`, kind: "info" } });
+  const old = st.annotations.description;
+  /** "2 annotations", "2 annotations and the description", "description" */
+  const what = (k: number, description: string) => {
+    const count = `${k} annotation${k === 1 ? "" : "s"}`;
+    if (!description.trim()) return count;
+    return k ? `${count} and the description` : "description";
+  };
+  const losesText = !!old.trim() && old !== r.doc.description;
+  const incoming = what(r.items.length, r.doc.description);
+  if ((n || losesText) && typeof confirm === "function" && !confirm(`Replace the ${what(n, losesText ? old : "")} on this slide with the ${incoming} in ${name}?`)) return false;
+  useAnnUi.setState({ hidden: [], jump: null });
+  // the slide's own unreadable file may now be replaced (without a ctx there's nowhere to save: keep saying so)
+  if (ctx && ctx.slidePath === st.slide.path) {
+    ctx.blocked = false;
+    useAnnUi.setState({ loadError: null });
+  }
+  st.setAnnotations({ items: r.items, doc: r.doc, description: r.doc.description, selection: [], undo: [], redo: [], save: "dirty", saveError: null });
+  st.setUi({ toast: { text: `Imported ${incoming === "description" ? "the description" : incoming} from ${name}`, kind: "info" } });
   return true;
 }
 

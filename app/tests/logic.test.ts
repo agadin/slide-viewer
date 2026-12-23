@@ -12,6 +12,8 @@ import "./formats.test";
 import "./release.test";
 import "./ndpa-oracle.test";
 import "./datasafety.test";
+import "./autosave.test";
+import "./ndpa-edits.test";
 import "./pinstyle.test";
 import "./adjust-undo.test";
 import "./descriptions.test";

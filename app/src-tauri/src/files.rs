@@ -246,10 +246,15 @@ mod tests {
         let to = dir.join("Documents/Sample - CMU-1-Small-Region.svs");
         assert_eq!(copy_sample(&src, &to).unwrap(), to);
         assert_eq!(std::fs::read(&to).unwrap(), b"sample");
-        // already there: left alone (its annotations sit beside it)
-        let t = std::fs::metadata(&to).unwrap().modified().unwrap();
+        // already there: left alone (its annotations sit beside it). Other contents of the same length show
+        // a second copy; the file times can't, because macOS keeps them when it copies.
+        std::fs::write(&to, "SAMPLE").unwrap();
+        assert_eq!(copy_sample(&src, &to).unwrap(), to);
+        assert_eq!(std::fs::read(&to).unwrap(), b"SAMPLE", "an existing copy isn't copied over");
+        // another size (an incomplete or older copy): replaced
+        std::fs::write(&to, "sam").unwrap();
         copy_sample(&src, &to).unwrap();
-        assert_eq!(std::fs::metadata(&to).unwrap().modified().unwrap(), t);
+        assert_eq!(std::fs::read(&to).unwrap(), b"sample");
         // deleted by the user: copied again
         std::fs::remove_file(&to).unwrap();
         copy_sample(&src, &to).unwrap();
@@ -338,10 +343,15 @@ mod tests {
             let rp = ro.join("c.ndpa");
             std::fs::write(&rp, b"keep").unwrap();
             std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o555)).unwrap();
+            // root can write anyway: found out without dir_writable, which is being tested here
+            let probe = ro.join("probe");
+            let root = std::fs::write(&probe, b"").is_ok();
+            let _ = std::fs::remove_file(&probe);
             let writable = dir_writable(&ro);
             let r = write_atomic(&rp.to_string_lossy(), b"lost?", true);
             std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o755)).unwrap();
-            if !writable {
+            assert_eq!(writable, root, "dir_writable of a read-only folder");
+            if !root {
                 assert!(r.is_err());
                 assert_eq!(std::fs::read(&rp).unwrap(), b"keep");
             }
@@ -352,6 +362,7 @@ mod tests {
     #[test]
     fn atomic_write_keeps_backup() {
         let dir = std::env::temp_dir().join(format!("sv-files-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
         let p = dir.join("a.ndpa");
         let ps = p.to_string_lossy().to_string();
         write_atomic(&ps, b"one", true).unwrap();
@@ -359,6 +370,28 @@ mod tests {
         assert_eq!(std::fs::read(&p).unwrap(), b"two");
         assert_eq!(std::fs::read(dir.join("a.ndpa.bak")).unwrap(), b"one");
         assert!(dir_writable(&dir));
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2, "dir_writable leaves nothing behind");
+        assert!(!dir_writable(&dir.join("missing")), "a folder that isn't there");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn atomic_write_without_backup() {
+        let dir = std::env::temp_dir().join(format!("sv-files-nobak-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let p = dir.join("a.ndpa");
+        let bak = dir.join("a.ndpa.bak");
+        let ps = p.to_string_lossy().to_string();
+        write_atomic(&ps, b"one", false).unwrap();
+        write_atomic(&ps, b"two", false).unwrap();
+        assert_eq!(std::fs::read(&p).unwrap(), b"two");
+        assert!(!bak.exists(), "no .bak unless one is asked for");
+        // one made earlier isn't touched
+        std::fs::write(&bak, b"earlier").unwrap();
+        write_atomic(&ps, b"three", false).unwrap();
+        assert_eq!(std::fs::read(&p).unwrap(), b"three");
+        assert_eq!(std::fs::read(&bak).unwrap(), b"earlier");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2, "no temp files left");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

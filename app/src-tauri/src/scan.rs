@@ -435,18 +435,19 @@ fn fit_image(img: RgbImage, max_px: u32) -> RgbImage {
 /// Keep the thumbnail cache bounded (oldest files go first).
 const MAX_CACHE_FILES: usize = 4000;
 
-fn prune_cache(cache_dir: &Path) {
+/// Over `max_files` thumbnails, remove the oldest until three quarters of `max_files` are left.
+fn prune_cache(cache_dir: &Path, max_files: usize) {
     let Ok(rd) = fs::read_dir(cache_dir) else { return };
     let mut v: Vec<(u64, PathBuf)> = rd
         .filter_map(|e| e.ok())
         .filter(|e| e.file_name().to_string_lossy().ends_with(".jpg"))
         .map(|e| (e.metadata().map(|m| mtime_ms(&m)).unwrap_or(0), e.path()))
         .collect();
-    if v.len() <= MAX_CACHE_FILES {
+    if v.len() <= max_files {
         return;
     }
     v.sort();
-    let extra = v.len() - MAX_CACHE_FILES * 3 / 4;
+    let extra = v.len() - max_files * 3 / 4;
     for (_, p) in v.into_iter().take(extra) {
         let _ = fs::remove_file(p);
     }
@@ -484,7 +485,7 @@ pub fn thumbnail(reg: &SlideRegistry, path: &str, max_px: u32, cache_dir: &Path)
             let _ = fs::remove_file(&tmp);
         }
         if key.ends_with('0') {
-            prune_cache(cache_dir); // about one write in 16
+            prune_cache(cache_dir, MAX_CACHE_FILES); // about one write in 16
         }
     }
     Ok(jpg)
@@ -507,6 +508,17 @@ mod tests {
         fs::write(p, body).unwrap();
     }
 
+    fn set_mtime(p: &Path, ms: u64) {
+        let f = fs::OpenOptions::new().write(true).open(p).unwrap();
+        f.set_modified(UNIX_EPOCH + Duration::from_millis(ms)).unwrap();
+    }
+
+    /// Scan `root` (with no app-data annotations): the slides as "dir|name", and the whole result.
+    fn scan(root: &Path) -> (Vec<String>, ScanResult) {
+        let r = scan_folder(&root.to_string_lossy(), &root.join("no-app-data"), &|_| {}).unwrap();
+        (r.entries.iter().map(|e| format!("{}|{}", e.dir, e.name)).collect(), r)
+    }
+
     #[test]
     fn natural_order() {
         assert_eq!(natural_cmp("Slide 2", "slide 10"), Ordering::Less);
@@ -521,6 +533,17 @@ mod tests {
         assert_eq!(dir_cmp("a", "a/b"), Ordering::Less);
         assert_eq!(dir_cmp("a/b", "a b"), Ordering::Less, "component-wise: a's subfolders before 'a b'");
         assert_eq!(dir_cmp("Week 2", "Week 10"), Ordering::Less);
+        // a digit against a letter: plain character order, digits first
+        assert_eq!(natural_cmp("a1", "ab"), Ordering::Less);
+        assert_eq!(natural_cmp("ab", "a1"), Ordering::Greater);
+    }
+
+    #[test]
+    fn lower_case_extensions() {
+        assert_eq!(lower_ext("Slide.1.NDPI"), ".ndpi");
+        assert_eq!(lower_ext("a.svs"), ".svs");
+        assert_eq!(lower_ext(".svs"), "", "a hidden file's name, not an extension");
+        assert_eq!(lower_ext("notes"), "");
     }
 
     #[test]
@@ -594,6 +617,128 @@ mod tests {
         let _ = fs::remove_dir_all(&fb);
     }
 
+    #[test]
+    fn neighbours_of_multi_file_slides() {
+        let root = tmpdir("neighbours");
+        // .vmu tiles are hidden like .vms ones; JPEGs in a folder without either are slides of their own
+        touch(&root.join("vmu/s.vmu"), b"x");
+        touch(&root.join("vmu/s.jpg"), b"x");
+        touch(&root.join("vmu/s_map.JPEG"), b"x");
+        touch(&root.join("vms/s.vms"), b"x");
+        touch(&root.join("vms/s.jpg"), b"x");
+        touch(&root.join("photos/a.jpg"), b"x");
+        touch(&root.join("photos/b.jpeg"), b"x");
+        // only an Olympus .vsi has a "_X_" data folder, whatever is in it
+        touch(&root.join("olympus/OS-2.vsi"), b"x");
+        touch(&root.join("olympus/_OS-2_/preview.png"), b"x");
+        touch(&root.join("other/OS-3.svs"), b"x");
+        touch(&root.join("other/_OS-3_/c.png"), b"x");
+        let (names, r) = scan(&root);
+        assert_eq!(
+            names,
+            vec!["olympus|OS-2.vsi", "other|OS-3.svs", "other/_OS-3_|c.png", "photos|a.jpg", "photos|b.jpeg", "vms|s.vms", "vmu|s.vmu"],
+        );
+        assert!(r.errors.is_empty(), "{:?}", r.errors);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn only_the_macos_library_is_skipped() {
+        let root = tmpdir("library");
+        // the user's own Library: has both Preferences and Caches
+        touch(&root.join("home/Library/Preferences/p.png"), b"x");
+        touch(&root.join("home/Library/Caches/c.png"), b"x");
+        touch(&root.join("home/Library/l.png"), b"x");
+        // course folders that only look like it
+        touch(&root.join("course/Library/l.png"), b"x");
+        touch(&root.join("one/Library/Preferences/p.png"), b"x");
+        touch(&root.join("two/Library/Caches/c.png"), b"x");
+        touch(&root.join("Slides/Preferences/p.png"), b"x");
+        touch(&root.join("Slides/Caches/c.png"), b"x");
+        let (names, _) = scan(&root);
+        assert_eq!(
+            names,
+            vec!["course/Library|l.png", "one/Library/Preferences|p.png", "Slides/Caches|c.png", "Slides/Preferences|p.png", "two/Library/Caches|c.png"],
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn scan_reports_times_and_progress() {
+        let root = tmpdir("progress");
+        touch(&root.join("a.png"), b"x");
+        touch(&root.join("one/b.png"), b"x");
+        touch(&root.join("two/c.png"), b"x");
+        set_mtime(&root.join("a.png"), 1_600_000_000_000);
+        let seen = std::cell::RefCell::new(Vec::new());
+        let dir = root.to_string_lossy().to_string();
+        let r = scan_folder(&dir, &root.join("no-app-data"), &|p| {
+            assert_eq!(p.root, dir);
+            seen.borrow_mut().push((p.folders, p.found));
+        })
+        .unwrap();
+        assert_eq!(r.entries[0].name, "a.png");
+        assert_eq!(r.entries[0].modified_ms, 1_600_000_000_000);
+        // reported on entering the first folder, and always once at the end with the totals
+        let seen = seen.into_inner();
+        assert_eq!(seen.first(), Some(&(1, 0)), "{seen:?}");
+        assert_eq!(seen.last(), Some(&(3, 3)), "{seen:?}");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn scan_stops_at_the_depth_limit() {
+        let root = tmpdir("depth");
+        // a slide in the deepest folder that is scanned, and one in the folder below it
+        let mut d = root.clone();
+        for _ in 0..MAX_DEPTH {
+            d.push("d");
+        }
+        touch(&d.join("deepest.png"), b"x");
+        touch(&d.join("e/too-deep.png"), b"x");
+        let (names, r) = scan(&root);
+        assert_eq!(names, vec![format!("{}|deepest.png", vec!["d"; MAX_DEPTH].join("/"))]);
+        assert_eq!(r.errors.len(), 1, "{:?}", r.errors);
+        assert!(r.errors[0].starts_with(&*d.join("e").to_string_lossy()), "names the folder left out: {:?}", r.errors);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// A folder or slide total reached on the way (preset here rather than made on disk) ends the scan.
+    #[test]
+    fn scan_stops_at_the_folder_and_slide_limits() {
+        let root = tmpdir("limits");
+        for f in ["a.png", "b.png", "c.png", "sub/d.png", "sub2/e.png"] {
+            touch(&root.join(f), b"x");
+        }
+        let entry = scan(&root).1.entries[0].clone();
+        // walk `root` as if `folders` folders and `slides` slides had been found already
+        let walk = |folders: u32, slides: usize| {
+            let mut w = Walker {
+                root: root.to_string_lossy().to_string(),
+                fallback_dir: &root,
+                progress: &|_| {},
+                visited: HashSet::new(),
+                entries: vec![entry.clone(); slides],
+                errors: Vec::new(),
+                folders,
+                last_progress: Instant::now(),
+                writable: HashMap::new(),
+                truncated: false,
+            };
+            w.walk(&root, "", 0);
+            (w.folders, w.entries.len(), w.errors)
+        };
+        assert_eq!(walk(0, 0), (3, 5, vec![]));
+        // folders: the last one allowed is read, the next isn't, and it's said once
+        let (folders, slides, errors) = walk(MAX_FOLDERS - 1, 0);
+        assert_eq!((folders, slides, errors.len()), (MAX_FOLDERS, 3, 1), "{errors:?}");
+        assert_eq!(walk(MAX_FOLDERS, 0).1, 0);
+        // slides: stops inside a folder as well
+        let (folders, slides, errors) = walk(0, MAX_SLIDES - 2);
+        assert_eq!((folders, slides, errors.len()), (1, MAX_SLIDES, 1), "{errors:?}");
+        let _ = fs::remove_dir_all(&root);
+    }
+
     /// a synthetic source with optional associated images
     struct Fake(SourceInfo, bool);
     impl SlideSource for Fake {
@@ -647,6 +792,92 @@ mod tests {
         assert!(thumbnail(&reg, "/nonexistent/x.ndpi", 256, &d).is_err());
         touch(&d.join("a.txt"), b"x");
         assert!(thumbnail(&reg, &d.join("a.txt").to_string_lossy(), 256, &d).unwrap_err().contains("not a supported"));
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn thumbnails_are_made_and_cached() {
+        let reg = SlideRegistry::default();
+        let d = tmpdir("thumb");
+        let cache = d.join("cache"); // made when needed
+        let slide = d.join("photo.png");
+        RgbImage::from_pixel(400, 200, image::Rgb([200, 40, 90])).save(&slide).unwrap();
+        let path = slide.to_string_lossy().to_string();
+        let cached = || -> Vec<PathBuf> { fs::read_dir(&cache).unwrap().map(|e| e.unwrap().path()).collect() };
+
+        let first = thumbnail(&reg, &path, 100, &cache).unwrap();
+        assert_eq!(image::guess_format(&first).unwrap(), image::ImageFormat::Jpeg);
+        let img = image::load_from_memory(&first).unwrap().to_rgb8();
+        assert_eq!((img.width(), img.height()), (100, 50));
+        let px = img.get_pixel(50, 25).0;
+        assert!(px.iter().zip([200u8, 40, 90]).all(|(a, b)| a.abs_diff(b) < 12), "the picture's colour: {px:?}");
+        // one finished file, no .tmp beside it
+        let files = cached();
+        assert_eq!(files.len(), 1, "{files:?}");
+        assert_eq!(files[0].extension().and_then(|e| e.to_str()), Some("jpg"));
+        assert_eq!(fs::read(&files[0]).unwrap(), first);
+
+        // the second time it comes from the cache: whatever JPEG is there is returned as it is
+        let marked = source::encode_jpeg(&RgbImage::from_pixel(8, 8, image::Rgb([0, 255, 0])), 82).unwrap();
+        fs::write(&files[0], &marked).unwrap();
+        assert_eq!(thumbnail(&reg, &path, 100, &cache).unwrap(), marked);
+
+        // a damaged cached file is made again
+        fs::write(&files[0], b"not a jpeg").unwrap();
+        assert_eq!(thumbnail(&reg, &path, 100, &cache).unwrap(), first);
+        assert_eq!(fs::read(&files[0]).unwrap(), first, "and replaced");
+        assert_eq!(cached(), files);
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn thumbnail_cache_is_trimmed_oldest_first() {
+        let d = tmpdir("prune");
+        // names in the opposite order to the ages, so it can't be going by name
+        let name = |age: u64| format!("{:02}.jpg", 50 - age);
+        for age in 1..=8u64 {
+            touch(&d.join(name(age)), b"x");
+            set_mtime(&d.join(name(age)), 1_600_000_000_000 - age * 60_000);
+        }
+        // older than all of them, but not thumbnails
+        for other in ["notes.txt", "0.123.tmp"] {
+            touch(&d.join(other), b"x");
+            set_mtime(&d.join(other), 1_500_000_000_000);
+        }
+        let left = || {
+            let mut v: Vec<String> = fs::read_dir(&d).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().to_string()).collect();
+            v.sort();
+            v
+        };
+        let before = left();
+        prune_cache(&d, 8);
+        assert_eq!(left(), before, "exactly at the limit: nothing removed");
+
+        for age in 9..=10u64 {
+            touch(&d.join(name(age)), b"x");
+            set_mtime(&d.join(name(age)), 1_600_000_000_000 - age * 60_000);
+        }
+        prune_cache(&d, 8);
+        let mut want: Vec<String> = (1..=6).map(name).collect();
+        want.extend(["notes.txt".to_string(), "0.123.tmp".to_string()]);
+        want.sort();
+        assert_eq!(left(), want, "over it: trimmed to three quarters, the newest kept");
+        prune_cache(&d.join("missing"), 8); // no cache folder yet: nothing to do
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn large_annotation_files_are_not_counted() {
+        let d = tmpdir("count-large");
+        let p = d.join("a.ndpa");
+        touch(&p, b"<annotations><ndpviewstate id=\"1\"/></annotations>");
+        let f = fs::OpenOptions::new().write(true).open(&p).unwrap();
+        f.set_len(32 * 1024 * 1024).unwrap(); // zeros after the text (sparse on macOS)
+        assert_eq!(count_ndpa_annotations(&p), Some(1), "32 MB is still read");
+        f.set_len(32 * 1024 * 1024 + 1).unwrap();
+        assert_eq!(count_ndpa_annotations(&p), Some(0), "anything larger isn't opened");
+        drop(f);
+        assert_eq!(count_ndpa_annotations(&d), None, "a folder");
         let _ = fs::remove_dir_all(&d);
     }
 
