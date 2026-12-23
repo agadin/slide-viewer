@@ -6,13 +6,35 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { JSDOM } from "jsdom";
 import { eq, ok, test } from "./harness";
 import { crc32, zipStore } from "../src/lib/zip";
-import { DAY_MS, RETENTION_DAYS, RETENTION_MS, archiveFiles, archiveName, downloadArchive, expireNow, isExpired, startCheck, type RetentionDeps } from "../src/lib/retention";
+import {
+  DAY_MS,
+  RETENTION_DAYS,
+  RETENTION_MS,
+  answerExpiry,
+  archiveFiles,
+  archiveName,
+  downloadAllAnnotations,
+  downloadArchive,
+  expireNow,
+  isExpired,
+  noteVisit,
+  startCheck,
+  useExpiry,
+  type RetentionDeps,
+} from "../src/lib/retention";
+import { makeAnnotation, useAnnUi } from "../src/lib/annotations";
+import { loadAnnotationFile, saveNow } from "../src/lib/autosave";
+import { rescan } from "../src/lib/browser";
+import { useStore } from "../src/lib/store";
+import type { SlideInfo } from "../src/lib/types";
 import { LAST_VISIT_KEY, annotationKeys, createWebPlatform } from "../src/lib/platform/web";
 import { memoryStore } from "../src/lib/platform/webstore";
 import { platform as desktop } from "../src/lib/platform/desktop";
 
+(globalThis as { XMLSerializer?: unknown }).XMLSerializer ??= new JSDOM("").window.XMLSerializer;
 const enc = new TextEncoder();
 const dec = new TextDecoder();
 
@@ -116,6 +138,11 @@ test("retention: archive names and entries", () => {
     ]).map((f) => f.name),
     ["A.ndpi.ndpa", "a.ndpi (2).ndpa", "x_y_z.ndpa"],
     "names are unique (ignoring case) and safe as file names",
+  );
+  eq(
+    archiveFiles(["a.ndpa", "a.ndpa", "a.ndpa", "b", "b", ""].map((name) => ({ name, path: null, text: "" }))).map((f) => f.name),
+    ["a.ndpa", "a (2).ndpa", "a (3).ndpa", "b", "b (2)", "annotations.ndpa"],
+    "three of one name, names without .ndpa, and no name at all",
   );
   eq(annotationKeys(["ndpa:a", "ndpa:a.bak", "file:/x/b.ndpa", "file:/x/b.ndpa.bak", "file:/x/c.txt", LAST_VISIT_KEY]), { current: ["file:/x/b.ndpa", "ndpa:a"], all: ["file:/x/b.ndpa", "file:/x/b.ndpa.bak", "ndpa:a", "ndpa:a.bak"] }, "annotation keys: current files, and those plus .bak (never the last visit)");
 });
@@ -228,4 +255,293 @@ test("retention: off on the desktop (annotations are files the student keeps)", 
   };
   eq(await startCheck(deps), null, "the start check does nothing without the capability, whatever the dates");
   eq(recorded, 0, "…and records nothing");
+});
+
+// ---------------------------------------------------------------- the app's side: the open slide, autosave and the dialog's answer
+
+const SLIDE = "/Slide Library/VMS104.ndpi";
+const OTHER = "/Slide Library/VMS292.svs";
+const pin = (title: string) => makeAnnotation("pin", [{ x: 1000, y: 2000 }], { color: "#00ff00", items: [], title, lens: 10, z: 0 });
+const ann = () => useStore.getState().annotations;
+const titles = () => ann().items.map((a) => a.title);
+
+/**
+ * Run `fn` with the app on a web platform: `platform` (the desktop one in these tests) answers from
+ * webWorld()'s memory store, the clock is webWorld's, and browser downloads are collected. The slide
+ * VMS104 is open with one saved pin, "old pin", and a description; VMS292 has a file too. Everything
+ * global is put back afterwards.
+ */
+async function inWebApp(fn: (w: ReturnType<typeof webWorld> & { zips: { name: string; blob: Blob }[]; failDownload: (on: boolean) => void }) => Promise<void>) {
+  const w = webWorld();
+  const g = globalThis as { document?: unknown };
+  const host = desktop as unknown as Record<string, unknown>;
+  const before = {
+    host: { ...host },
+    store: useStore.getState(),
+    annUi: useAnnUi.getState(),
+    expiry: useExpiry.getState(),
+    now: Date.now,
+    createObjectURL: URL.createObjectURL,
+    document: Object.getOwnPropertyDescriptor(g, "document"),
+  };
+  const zips: { name: string; blob: Blob }[] = [];
+  let failing = false;
+  let blob: Blob | null = null;
+  try {
+    Object.assign(host, w.web);
+    Date.now = () => w.clock.t;
+    URL.createObjectURL = (b) => {
+      if (failing) throw new Error("the disk is full");
+      blob = b as Blob;
+      return "blob:retention-test";
+    };
+    const link = { href: "", download: "", style: {}, remove() {}, click: () => void zips.push({ name: link.download, blob: blob! }) };
+    Object.defineProperty(g, "document", { value: { createElement: () => link, body: { appendChild() {} } }, configurable: true, writable: true });
+
+    const st = useStore.getState();
+    useStore.setState({ flushers: {} });
+    st.registerFlush("annotations", saveNow); // as useAnnotationFile does
+    st.setBrowser({ root: "/Slide Library", scan: null, scanning: false });
+    st.setUi({ toast: null });
+    st.setAnnotations({ items: [], selection: [], undo: [], redo: [], doc: null, description: "", filePath: null, save: "idle", saveError: null, editingId: null });
+    st.setSlide({ path: SLIDE, info: { path: SLIDE } as SlideInfo });
+    await loadAnnotationFile(SLIDE);
+    st.commit([pin("old pin")]);
+    st.setAnnotations({ description: "old description" });
+    await saveNow();
+    await w.web.writeText(`${OTHER}.ndpa`, "<annotations>292</annotations>", true);
+    await rescan();
+    await w.web.recordVisit(w.clock.t);
+    w.clock.t += 8 * DAY_MS;
+    useExpiry.setState({ pending: await startCheck({ ...w.deps, platform: desktop }), busy: false });
+    await fn({ ...w, zips, failDownload: (on) => void (failing = on) });
+  } finally {
+    for (let i = 0; i < 50 && useStore.getState().browser.scanning; i++) await new Promise((r) => setTimeout(r, 2));
+    await loadAnnotationFile("/no such slide"); // autosave forgets the slide
+    for (const k of Object.keys(host)) if (!(k in before.host)) delete host[k];
+    Object.assign(host, before.host);
+    Date.now = before.now;
+    URL.createObjectURL = before.createObjectURL;
+    if (before.document) Object.defineProperty(g, "document", before.document);
+    else delete g.document;
+    useStore.setState(before.store, true);
+    useAnnUi.setState(before.annUi, true);
+    useExpiry.setState(before.expiry, true);
+  }
+}
+
+const zipEntries = async (b: Blob) => readZip(new Uint8Array(await b.arrayBuffer())).map((f) => ({ name: f.name, text: dec.decode(f.data) }));
+
+test("retention: removing expired annotations clears the open slide, so autosave can't write them back", async () => {
+  await inWebApp(async ({ web, store, clock, zips }) => {
+    eq(useExpiry.getState().pending?.count, 2, "two slides' annotations have expired");
+    eq([titles(), ann().description, ann().save], [["old pin"], "old description", "saved"], "the open slide shows its old annotations");
+    ok(useStore.getState().browser.scan?.entries.every((e) => e.annotationPath), "both slides have a badge in the library");
+    useStore.getState().commit([...ann().items, pin("second")]);
+    useStore.getState().undo(); // leaves something to undo and to redo
+    useStore.getState().commit([...ann().items, pin("third")]);
+    useStore.getState().undo();
+    useStore.getState().setAnnotations({ undo: [ann().items], selection: [ann().items[0].id], editingId: ann().items[0].id });
+    await saveNow();
+    useStore.getState().setAnnotations({ saveError: "an old problem" });
+
+    // what autosave would find from the moment the files are gone, before the slide's file is read again
+    let cleared: unknown = null;
+    const paths = desktop.annotationPaths;
+    desktop.annotationPaths = async (p) => {
+      const { items, selection, undo, redo, doc, description, save, saveError, editingId } = ann();
+      cleared = { items, selection, undo, redo, doc, description, save, saveError, editingId };
+      return paths(p);
+    };
+    await answerExpiry(false);
+    eq(
+      cleared,
+      { items: [], selection: [], undo: [], redo: [], doc: null, description: "", save: "idle", saveError: null, editingId: null },
+      "the open slide is emptied (items, undo history, document, description) before its file is read again",
+    );
+    eq([titles(), ann().undo.length, ann().redo.length, ann().description, ann().save], [[], 0, 0, "", "idle"], "…and is empty, with nothing to save, afterwards");
+    eq(useExpiry.getState(), { pending: null, busy: false }, "the dialog closes");
+    eq(await web.lastVisit(), clock.t, "the visit is recorded");
+    eq(zips.length, 0, "Remove downloads nothing");
+    const answered = clock.t;
+    clock.t += 30_000;
+    noteVisit();
+    eq(await web.lastVisit(), answered, "…and counts as this minute's visit");
+    clock.t += 30_000;
+    noteVisit();
+    eq(await web.lastVisit(), clock.t, "a minute later, using the app is a visit again");
+
+    await saveNow();
+    useStore.getState().undo();
+    useStore.getState().redo();
+    await saveNow();
+    eq((await store.keys()).sort(), [LAST_VISIT_KEY], "autosave, undo and redo bring nothing back");
+    for (let i = 0; i < 50 && useStore.getState().browser.scanning; i++) await new Promise((r) => setTimeout(r, 2));
+    eq(useStore.getState().browser.scan?.entries.map((e) => e.annotationPath), [null, null], "the library's badges are gone");
+
+    // new work on the slide is saved, without the old
+    useStore.getState().commit([pin("new pin")]);
+    await saveNow();
+    const now = await web.readText(`${SLIDE}.ndpa`);
+    ok(now.includes("new pin") && !now.includes("old pin") && !now.includes("old description"), "the next save holds only the new work");
+  });
+
+  await inWebApp(async ({ store }) => {
+    useStore.getState().setSlide({ path: null, info: null });
+    let asked = 0;
+    desktop.annotationPaths = async () => (asked++, Promise.reject(new Error("no slide")));
+    await answerExpiry(false);
+    eq([asked, (await store.keys()).sort()], [0, [LAST_VISIT_KEY]], "with no slide open: removed, and no slide's file is looked for");
+    desktop.annotationPaths = () => Promise.reject(new Error("no slide"));
+  });
+});
+
+test("retention: an edit not saved yet is in the download, and can't be written after the removal", async () => {
+  await inWebApp(async ({ store, zips }) => {
+    useStore.getState().commit([...ann().items, pin("last-second pin")]);
+    eq(ann().save, "dirty", "an edit waits for autosave when the student answers");
+    await answerExpiry(true);
+    eq(zips.length, 1, "Download all first: one .zip");
+    const mine = (await zipEntries(zips[0].blob)).find((f) => f.name === "VMS104.ndpi.ndpa");
+    ok(mine?.text.includes("old pin") && mine.text.includes("last-second pin"), "…holding the edit that wasn't saved yet");
+    eq((await store.keys()).sort(), [LAST_VISIT_KEY], "…then everything is removed");
+  });
+
+  await inWebApp(async ({ store }) => {
+    // the save is under way when the student presses Remove
+    const write = desktop.writeText;
+    let release = () => {};
+    const gate = new Promise<void>((r) => (release = r));
+    desktop.writeText = async (...a) => {
+      await gate;
+      return write(...a);
+    };
+    useStore.getState().commit([...ann().items, pin("late pin")]);
+    const save = saveNow();
+    const answer = answerExpiry(false);
+    await new Promise((r) => setTimeout(r, 5));
+    release();
+    await Promise.all([save, answer]);
+    eq((await store.keys()).sort(), [LAST_VISIT_KEY], "a save under way finishes before the removal, so its file is removed too");
+    eq(titles(), [], "…and the slide is empty");
+  });
+});
+
+test("retention: download first, then remove; a failed download removes nothing", async () => {
+  await inWebApp(async ({ store, zips, failDownload, web }) => {
+    const keys = (await store.keys()).sort();
+    const visit = await web.lastVisit();
+    const pending = useExpiry.getState().pending;
+    failDownload(true);
+    await answerExpiry(true);
+    eq((await store.keys()).sort(), keys, "the download failed: every file is still stored");
+    eq(await web.lastVisit(), visit, "…the visit isn't recorded, so the next start asks again");
+    eq(useExpiry.getState(), { pending, busy: false }, "…the dialog stays, ready for another answer");
+    eq([titles(), ann().description], [["old pin"], "old description"], "…the open slide keeps its annotations");
+    const toast = useStore.getState().ui.toast;
+    ok(toast?.kind === "error" && toast.text.includes("the disk is full"), "…and the student is told why");
+
+    failDownload(false);
+    const stored = desktop.storedAnnotations;
+    desktop.storedAnnotations = () => Promise.reject(new Error("can't read"));
+    await answerExpiry(true);
+    eq((await store.keys()).sort(), keys, "the stored files can't be read for the .zip: nothing is removed");
+    desktop.storedAnnotations = stored;
+
+    // while an answer is carried out, a second press does nothing
+    let removals = 0;
+    const order: string[] = [];
+    const remove = desktop.removeStoredAnnotations;
+    desktop.removeStoredAnnotations = async () => {
+      removals++;
+      order.push(`remove after ${zips.length} download`);
+      return remove();
+    };
+    const first = answerExpiry(true);
+    ok(useExpiry.getState().busy, "busy while it works (the buttons are disabled)");
+    await Promise.all([first, answerExpiry(true), answerExpiry(false)]);
+    eq([zips.length, removals, order], [1, 1, ["remove after 1 download"]], "trying again: one download, then one removal, however often it is pressed");
+    eq((await zipEntries(zips[0].blob)).map((f) => f.name), ["VMS104.ndpi.ndpa", "VMS292.svs.ndpa"], "the .zip holds both slides' files");
+    eq((await store.keys()).sort(), [LAST_VISIT_KEY], "…and they are removed");
+    eq(useStore.getState().ui.toast?.kind, "info", "…and the student is told");
+    ok(/\b2 slides\b/.test(useStore.getState().ui.toast?.text ?? ""), "…how many slides it was");
+  });
+});
+
+test("retention: a failed removal is reported and can be tried again", async () => {
+  await inWebApp(async ({ store, web }) => {
+    const pending = useExpiry.getState().pending;
+    const visit = await web.lastVisit();
+    const remove = desktop.removeStoredAnnotations;
+    desktop.removeStoredAnnotations = () => Promise.reject(new Error("storage is locked"));
+    await answerExpiry(false);
+    const toast = useStore.getState().ui.toast;
+    ok(toast?.kind === "error" && toast.text.includes("storage is locked"), "the student is told that the removal failed, and why");
+    eq(useExpiry.getState(), { pending, busy: false }, "the dialog stays, ready for another answer");
+    eq(await web.lastVisit(), visit, "the visit isn't recorded, so the next start asks again too");
+    eq(titles(), ["old pin"], "the open slide keeps its annotations");
+    desktop.removeStoredAnnotations = remove;
+    await answerExpiry(false);
+    eq((await store.keys()).sort(), [LAST_VISIT_KEY], "trying again removes them");
+    eq([useExpiry.getState().pending, titles()], [null, []], "…closes the dialog and empties the slide");
+  });
+});
+
+test("retention: Download All Annotations takes the latest edits and removes nothing", async () => {
+  await inWebApp(async ({ store, zips, failDownload }) => {
+    useStore.getState().commit([...ann().items, pin("just drawn")]);
+    await downloadAllAnnotations();
+    const files = await zipEntries(zips[0].blob);
+    eq(files.map((f) => f.name), ["VMS104.ndpi.ndpa", "VMS292.svs.ndpa"], "one .zip with both slides' files");
+    ok(files[0].text.includes("just drawn"), "…with the edit that autosave hadn't written yet");
+    ok((await store.keys()).includes("ndpa:vms104") && titles().length === 2, "nothing is removed");
+    eq(useStore.getState().ui.toast?.kind, "info", "the student is told");
+    failDownload(true);
+    await downloadAllAnnotations();
+    eq(useStore.getState().ui.toast?.kind, "error", "a failed download is reported");
+    failDownload(false);
+    await desktop.removeStoredAnnotations();
+    await downloadAllAnnotations();
+    eq([zips.length, useStore.getState().ui.toast?.kind], [1, "info"], "with nothing stored: no file, and a message");
+  });
+});
+
+test("retention: visits are recorded at most once a minute, and never while the expiry question is open", async () => {
+  const before = useExpiry.getState();
+  const recorded: number[] = [];
+  let t = Date.UTC(2027, 5, 1, 12, 0, 0); // later than any visit in the tests above
+  const base = t;
+  const deps: RetentionDeps = {
+    platform: { ...desktop, can: { ...desktop.can, annotationExpiry: true }, recordVisit: async (at) => void recorded.push(at - base) },
+    now: () => t,
+    download: () => {},
+  };
+  const at = (ms: number, d = deps) => {
+    t = base + ms;
+    noteVisit(d);
+  };
+  try {
+    useExpiry.setState({ pending: { lastVisit: 0, count: 1 } });
+    at(0);
+    eq(recorded, [], "the expiry question is open: not recorded (closing the page asks again)");
+    useExpiry.setState({ pending: null });
+    at(0, { ...deps, platform: { ...deps.platform, can: { ...desktop.can, annotationExpiry: false } } });
+    eq(recorded, [], "a host that never expires annotations: not recorded");
+    at(0);
+    eq(recorded, [0], "answered: recorded at once");
+    at(1000);
+    at(59_999);
+    eq(recorded, [0], "again within the minute: not recorded");
+    at(60_000);
+    eq(recorded, [0, 60_000], "a minute later: recorded");
+    at(119_999);
+    at(120_000);
+    eq(recorded, [0, 60_000, 120_000], "the minute counts from the last recorded visit");
+    at(200_000, { ...deps, platform: { ...deps.platform, recordVisit: () => Promise.reject(new Error("storage is locked")) } });
+    await new Promise((r) => setTimeout(r, 0));
+    at(260_000);
+    eq(recorded.length, 4, "a visit that couldn't be recorded is harmless, and the next one is");
+  } finally {
+    useExpiry.setState(before, true);
+  }
 });

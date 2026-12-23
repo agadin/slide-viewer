@@ -80,8 +80,10 @@ export function readColour(viewer: OpenSeadragon.Viewer, x: number, y: number, s
   if (!cv || !g) return null;
   const k = cv.width / cv.clientWidth;
   const side = Math.max(1, Math.round(Math.max(1, size) * k));
-  const x0 = Math.max(0, Math.floor(x * k - side / 2 + 0.5)), y0 = Math.max(0, Math.floor(y * k - side / 2 + 0.5));
-  const x1 = Math.min(cv.width, x0 + side), y1 = Math.min(cv.height, y0 + side);
+  // the square may stick out over an edge: only the part on the canvas counts
+  const left = Math.floor(x * k - side / 2 + 0.5), top = Math.floor(y * k - side / 2 + 0.5);
+  const x0 = Math.max(0, left), y0 = Math.max(0, top);
+  const x1 = Math.min(cv.width, left + side), y1 = Math.min(cv.height, top + side);
   if (x1 <= x0 || y1 <= y0) return null;
   let img: ImageData;
   try {

@@ -324,12 +324,14 @@ const LINEAR = new Set(["linear", "linearmeasure", "line", "ruler", "arrow", "po
 const ARROWS = new Set(["arrow", "pointer"]);
 const AREA = new Set(["freehand", "polygon", "rectangle", "polyline"]);
 
+/** the annotation's point list: a direct child, or else one inside another element */
+const pointListOf = (ann: Element) => child(ann, "pointlist") ?? Array.from(ann.getElementsByTagName("*")).find((c) => lname(c) === "pointlist") ?? null;
+const pointEls = (pl: Element) => kids(pl).filter((p) => lname(p) === "point");
+
 function pointsOf(ann: Element): PtNm[] | null {
-  const pl = child(ann, "pointlist") ?? Array.from(ann.getElementsByTagName("*")).find((c) => lname(c) === "pointlist");
+  const pl = pointListOf(ann);
   if (!pl) return null;
-  const pts = kids(pl)
-    .filter((p) => lname(p) === "point")
-    .map((p) => ({ x: numOf(child(p, "x")), y: numOf(child(p, "y")) }));
+  const pts = pointEls(pl).map((p) => ({ x: numOf(child(p, "x")), y: numOf(child(p, "y")) }));
   return pts.every((p) => fin(p.x, p.y)) ? pts : null;
 }
 
@@ -403,17 +405,28 @@ const snapshot = (a: Snapshot): Snapshot => ({
   closed: a.closed,
 });
 
-/** split the original text around the root element so the declaration and trailing text are kept byte for byte */
-function splitProlog(xml: string, rootName: string): { prolog: string; epilog: string } {
-  const pm = xml.match(/^﻿?(?:\s+|<\?[\s\S]*?\?>|<!--[\s\S]*?-->|<!DOCTYPE[^>]*>)*/);
-  const prolog = pm ? pm[0].replace(/^﻿/, "") : "";
-  const close = xml.lastIndexOf(`</${rootName}`);
-  let epilog = "";
-  if (close >= 0) {
-    const gt = xml.indexOf(">", close);
-    if (gt >= 0) epilog = xml.slice(gt + 1);
-  } else epilog = (xml.match(/\s*$/) ?? [""])[0];
-  return { prolog, epilog };
+/** comments, processing instructions, CDATA, the DOCTYPE (with its [rules]) and tags, one at a time */
+const XML_TOKEN =
+  /<!--[\s\S]*?-->|<\?[\s\S]*?\?>|<!\[CDATA\[[\s\S]*?\]\]>|<!DOCTYPE(?:"[^"]*"|'[^']*'|\[(?:<!--[\s\S]*?-->|"[^"]*"|'[^']*'|[^\]"'])*\]|[^>["'])*>|<[^!?][^>"']*(?:(?:"[^"]*"|'[^']*')[^>"']*)*>/g;
+
+/**
+ * Split the original text around the root element so the declaration and trailing text are kept byte for byte.
+ * It walks the tags instead of searching for the closing one, which a comment may quote.
+ */
+function splitProlog(xml: string): { prolog: string; epilog: string } {
+  let start = -1, end = xml.length, depth = 0;
+  for (const m of xml.matchAll(XML_TOKEN)) {
+    const tag = m[0];
+    if (tag[1] === "!" || tag[1] === "?") continue;
+    if (start < 0) start = m.index;
+    if (tag[1] === "/") depth--;
+    else if (!tag.endsWith("/>")) depth++;
+    if (depth === 0) {
+      end = m.index + tag.length;
+      break;
+    }
+  }
+  return { prolog: xml.slice(0, Math.max(start, 0)).replace(/^\ufeff/, ""), epilog: xml.slice(end) };
 }
 
 /**
@@ -422,7 +435,7 @@ function splitProlog(xml: string, rootName: string): { prolog: string; epilog: s
  */
 export function loadNdpa(xml: string): { doc: NdpaDocument; items: Annotation[] } {
   const d = parseXml(xml);
-  const { prolog, epilog } = splitProlog(xml, d.documentElement.tagName);
+  const { prolog, epilog } = splitProlog(xml);
   const items: Annotation[] = [];
   const parsed: string[] = [];
   let maxId = 0;
@@ -460,7 +473,15 @@ function setChildText(parent: Element, tag: string, value: string, after?: strin
 
 function writePoints(ann: Element, pts: PtNm[]) {
   const d = ann.ownerDocument;
-  let pl = child(ann, "pointlist");
+  let pl = pointListOf(ann);
+  // the same number of points: only the moved coordinates are written, so anything else in the list survives
+  const els = pl ? pointEls(pl) : [];
+  if (els.length === pts.length) {
+    els.forEach((el, i) => {
+      for (const k of ["x", "y"] as const) if (!sameNum(numOf(child(el, k)), pts[i][k])) setChildText(el, k, fmtNm(pts[i][k]));
+    });
+    return;
+  }
   if (!pl) {
     pl = d.createElement("pointlist");
     appendIndented(ann, pl);
@@ -498,6 +519,11 @@ function applyEdits(vs: Element, ann: Element, a: Annotation, o: Snapshot) {
     const iconEl = child(ann, "icon"), strEl = child(ann, "stricon");
     if (iconEl) iconEl.textContent = icon;
     if (strEl) strEl.textContent = `icon${icon}`;
+    if (!iconEl && !strEl) {
+      // the style is only stored in these names
+      setChildText(ann, "icon", icon);
+      setChildText(ann, "stricon", `icon${icon}`);
+    }
   }
   if (!!a.linkOnly !== !!o.linkOnly) {
     const el = child(vs, SV_LINKONLY);
@@ -517,12 +543,14 @@ function applyEdits(vs: Element, ann: Element, a: Annotation, o: Snapshot) {
       setChildText(ann, "radius", fmtNm(a.radiusNm ?? 0));
       break;
     case "ruler":
-      if (!child(ann, "pointlist") && child(ann, "x1")) {
+      // whichever form the file has; both when it has both, so they never disagree
+      if (child(ann, "x1")) {
         setChildText(ann, "x1", fmtNm(a.points[0].x));
         setChildText(ann, "y1", fmtNm(a.points[0].y));
         setChildText(ann, "x2", fmtNm(a.points[1].x));
         setChildText(ann, "y2", fmtNm(a.points[1].y));
-      } else writePoints(ann, a.points);
+      }
+      if (pointListOf(ann) || !child(ann, "x1")) writePoints(ann, a.points);
       break;
     case "freehand":
     case "rectangle":
@@ -658,7 +686,9 @@ export function serializeNdpa(doc: NdpaDocument | null | undefined, items: reado
     removeIndented(node);
     emptied.add(vss[vi]);
   }
-  for (const vs of emptied) if (!ownAnnotations(vs).length) removeIndented(vs);
+  // innermost first; a viewstate that still holds an annotation, its own or a nested viewstate's, stays
+  const holdsAny = (vs: Element) => Array.from(vs.getElementsByTagName("*")).some((e) => lname(e) === "annotation" || lname(e) === "ndpviewstate");
+  for (const vs of [...emptied].reverse()) if (!holdsAny(vs)) removeIndented(vs);
   // new annotations, with ids that are unique and above every id in the file
   const used = new Set(vss.map((v) => Number(v.getAttribute("id") ?? NaN)).filter(Number.isFinite));
   for (const a of fresh) {

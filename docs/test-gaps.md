@@ -1,0 +1,125 @@
+# Test gaps: checklist
+
+From the mutation test run of 2026-12-22: small deliberate bugs were put into the code, and these are the
+places where no test noticed. An item is ticked only when the full suite passes **and** putting the bug back
+makes a test fail. Line numbers are from commit `bee395a`.
+
+## Score
+
+| Code | Before | After |
+|---|---|---|
+| `autosave.ts` | 24% | 75% |
+| `retention.ts` | 32% | 68% |
+| `ndpa.ts` | 66% | 94% |
+| `coords.ts` | 82% | 100% |
+| `sampler.ts` | 23% | 91% |
+| `colourSample.ts` | 54% | 86% |
+| Rust: `files.rs`, `scan.rs` | 76% | 96% |
+
+Most of what is still missed in `autosave.ts` and `retention.ts` is the React wiring (see "Still open"). The
+rest is message wording, or changes that make no difference to what the app does. The Rust misses are the 7
+Windows-only ones.
+
+## A. Saving, export and import (`app/src/lib/autosave.ts`)
+
+Bugs:
+
+- [x] A1. Web import loses the imported file's description, and autosave then writes the old one over it (174)
+- [x] A2. Web export leaves out description edits (136)
+
+Tests (`app/tests/autosave.test.ts`):
+
+- [x] A3. An `.ndpa` that can't be read is never overwritten, and the student is told (63–65, 97)
+- [x] A4. Every autosave asks for the `.bak` backup, including the app-data copy (106, 111)
+- [x] A5. An edit or description change made during a save stays "dirty" and is written next time (122)
+- [x] A6. A failed save next to the slide moves to app data, says so, and stays there (109–114)
+- [x] A7. Switching slides while a file loads or saves never touches the other slide's state (68, 114, 121, 124)
+- [x] A8. Desktop export: contents, cancel, failure message, and no `.bak` (131–148)
+- [x] A9. Work done while the file was loading is kept and marked unsaved (78–80)
+- [x] A10. Import: too large, declined, and unblocking a slide whose own file was unreadable (160–175)
+- [x] A11. Autosave and both exports keep XML the app doesn't know (41)
+
+## B. Annotation expiry (`app/src/lib/retention.ts`)
+
+Tests (`app/tests/retention.test.ts`):
+
+- [x] B1. Removing expired annotations clears the open slide, so autosave can't write them back (145–146)
+- [x] B2. Download, then remove: a failed download removes nothing (117–141)
+- [x] B3. A failed removal is reported and can be tried again (134–138)
+- [x] B4. Visits are recorded at most once per interval, and never while the expiry question is open (106–109)
+
+## C. The `.ndpa` file (`app/src/lib/ndpa.ts`, `coords.ts`)
+
+Tests (`app/tests/ndpa-edits.test.ts`), from synthetic files so that they also run in CI:
+
+- [x] C1. Moving a ruler stored as a point list, and one stored as x1/y1/x2/y2 (520–525, 464–466)
+- [x] C2. Resizing a rectangle; opening and closing a freehand line (507, 528–530)
+- [x] C3. Changing a pin's colour and style updates both icon names (490–500)
+- [x] C4. New ids are unique and above every id in the file, also when ids are missing or repeated (663–666)
+- [x] C5. Text around the root element, indentation and unknown XML survive an edit (194–200, 408–415)
+- [x] C6. Unusual geometry is read or left alone, never dropped (316–390)
+- [x] C7. The question-number helpers (71–97) and nm/px distances (`coords.ts` 23–24)
+
+## D. Colour sampler (`app/src/lib/sampler.ts`, `colourSample.ts`)
+
+Tests (`app/tests/colour-sampler.test.ts`):
+
+- [x] D1. `readColour`: right pixels, high-density screens, slide edges, off the slide, unreadable canvas (68–100)
+- [x] D2. The shown colour appears only when Adjust changes it (96–100)
+- [x] D3. Every colour name and lightness word, on both sides of its threshold where that's practical (62–115)
+- [x] D4. Comparison words: lighter, greyer, more colourful, a different shade, hues either side of 0° (129–140)
+- [x] D5. A new slide, or switching the sampler off, clears the samples (52–62)
+- [x] D6. The banned-words loop counts as a few checks, not 12,288, and still names any offender
+
+## E. Rust (`app/src-tauri/src/files.rs`, `scan.rs`)
+
+- [x] E1. `dir_writable` is false for a read-only folder, and the read-only test can't skip its own checks (`files.rs` 69)
+- [x] E2. `write_atomic` makes no `.bak` when none is asked for (`files.rs` 37)
+- [x] E3. `copy_sample` leaves an existing copy alone, tested without relying on file times (`files.rs` 146)
+- [x] E4. Scan limits: depth, the size limit for counting annotations, `.vmu` tiles, the user Library folder (`scan.rs`)
+- [x] E5. Thumbnails: made, cached and reused; the cache is trimmed oldest first (`scan.rs` 438–490)
+
+## Left alone on purpose
+
+- `os_hidden` in `scan.rs` (7 missed): Windows only, so a Mac can't test it.
+- Wording of messages, unless the words matter to the student.
+
+## Other bugs found and fixed on the way
+
+- Expiry: "Download all first" could leave out the latest edit and then remove it, and a save still running
+  could bring a removed file back (`retention.ts`).
+- Going to another slide and quickly back could load the annotations twice, and autosave then wrote both.
+- When two things asked for a save at once, one could carry on before the latest edit was on disk.
+- Messages about one slide could appear on the next one.
+- When there was nowhere to save, only a tooltip said so; the Annotations panel says it now.
+- Import didn't ask before replacing a typed description.
+- `.ndpa` files in unusual forms (not seen from NDP.view2): deleting one annotation could remove a nested one,
+  a comment or DOCTYPE could make the saved file unreadable, moving a shape dropped unknown XML in its point
+  list, text after an empty root was lost, two forms of one ruler could disagree, a nested point list was
+  doubled, and a flag wasn't saved for a pin without icon names.
+- Colour sampler: near the left and top edges it averaged the wrong pixels, and just outside them it still gave
+  a colour.
+
+## Still open
+
+Needs a decision:
+
+- [ ] O1. **Work saved in app data can be hidden, then overwritten.** When the `.ndpa` next to a slide can't be
+  replaced (open in another program, say) but its folder is writable, new work goes to app data. Reopening the
+  slide reads the old file next to it, and later saves can replace the app-data copy. Suggested: when both
+  exist, ask which to use. `annotation_for` in `scan.rs` makes the same choice for the folder list and has no
+  test for it.
+- [ ] O2. "Download all first" goes on to remove everything when the browser refused to save the last edit.
+- [ ] O3. Colour names that mislead: strong dark reds (`#B22222`) are "brown", sienna (`#A0522D`) is "red", and in
+  Simple `#D664AA` is "purple" and coral (`#FF7F50`) is "light pink". Suggested first: "brown" only for dull reds.
+- [ ] O4. The sampler's "shown as" colour is wrong while Sharpen is on: it filters only the sampled square,
+  without the pixels around it.
+
+Not tested:
+
+- [ ] O5. The React wiring: the autosave timer and loading on open (`useAnnotationFile`), and the start check for
+  old annotations (`useAnnotationRetention`). It needs a way to render components in the tests.
+- [ ] O6. The new Rust tests on Windows, until CI has run them.
+- [ ] O7. The slide format readers (`app/src-tauri/src/source/`) and the other TypeScript modules: no mutation
+  test yet.
+- [ ] O8. `npm run test:logic` hung once (no output, no CPU) and then ran cleanly more than 30 times. Cause unknown.
