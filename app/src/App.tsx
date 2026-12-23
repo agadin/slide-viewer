@@ -16,6 +16,7 @@ import { Browser } from "./components/Browser";
 import { AnnotationPanel } from "./components/AnnotationPanel";
 import { AdjustPanel } from "./components/AdjustPanel";
 import { DescriptionPanel } from "./components/DescriptionPanel";
+import { ColourPanel } from "./components/ColourPanel";
 import { IconSliders } from "./components/icons";
 import { basename, isIPhone, isMac, openPreferencesWindow, platform, showHelp } from "./lib/backend";
 import { useStore, type PanelTab } from "./lib/store";
@@ -31,13 +32,20 @@ const TABS: { id: PanelTab; label: string }[] = [
   { id: "description", label: "Description" },
   { id: "annotations", label: "Annotations" },
   { id: "adjust", label: "Adjust" },
+  // a11y: only while Preferences ▸ Accessibility ▸ Colour sampler is on
+  { id: "colour", label: "Colour" },
 ];
 
 export default function App() {
   const ui = useStore((s) => s.ui);
   // the Description tab is there only when the slide has one (or one is being written: Annotations ▸ Add description)
   const hasDescription = useStore((s) => !!s.annotations.description.trim());
-  const visibleTabs = TABS.filter((t) => t.id !== "description" || hasDescription || ui.panelTab === "description");
+  const sampler = useSettings((s) => s.s.a11y.colourSampler);
+  const visibleTabs = TABS.filter((t) => (t.id === "colour" ? sampler : t.id !== "description" || hasDescription || ui.panelTab === "description"));
+  // the sampler switched off while its tab was showing: back to Annotations
+  useEffect(() => {
+    if (!sampler && ui.panelTab === "colour") useStore.getState().setUi({ panelTab: "annotations" });
+  }, [sampler, ui.panelTab]);
   const setUi = useStore((s) => s.setUi);
   const slidePath = useStore((s) => s.slide.path);
   const info = useStore((s) => s.slide.info);
@@ -136,7 +144,15 @@ export default function App() {
       <aside className="sv-panel" id="sv-panel" aria-label="Image panel">
         <PanelTabs tabs={visibleTabs} tab={ui.panelTab} onTab={(t) => setUi({ panelTab: t })} />
         <div className="sv-panel-body" role="tabpanel" id={`sv-tabpanel-${ui.panelTab}`} aria-labelledby={`sv-tab-${ui.panelTab}`}>
-          {ui.panelTab === "annotations" ? <AnnotationPanel /> : ui.panelTab === "description" ? <DescriptionPanel /> : <AdjustPanel />}
+          {ui.panelTab === "annotations" ? (
+            <AnnotationPanel />
+          ) : ui.panelTab === "description" ? (
+            <DescriptionPanel />
+          ) : ui.panelTab === "colour" && sampler ? (
+            <ColourPanel />
+          ) : (
+            <AdjustPanel />
+          )}
         </div>
       </aside>
 

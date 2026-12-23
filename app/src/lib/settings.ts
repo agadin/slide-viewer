@@ -173,7 +173,19 @@ export interface A11ySettings {
    * keyboard focus (WCAG 2.1.4), so speech input and stray key presses elsewhere can't trigger them
    */
   singleKeysOnSlide: boolean;
+  /**
+   * Colour sampler (SPEC.md ▸ Colour sampler): describes the slide's colour in words. Off by default, and while
+   * off nothing of it shows (no Colour tab, no I / K / ⌥ keys). Exam-safe: colour words only.
+   */
+  colourSampler: boolean;
+  /** a live label following the pointer (separate, as it can get in the way); needs colourSampler */
+  samplerHover: boolean;
+  /** side of the averaged square, in screen px: 1, 5 or 11 */
+  samplerSize: number;
+  /** "simple" (~12 colour words) or "detailed" (lilac, magenta, salmon…) */
+  samplerNames: "simple" | "detailed";
 }
+export const SAMPLER_SIZES = [1, 5, 11] as const;
 export const a11yDefaults: A11ySettings = {
   textScale: 1,
   highContrast: "system",
@@ -181,6 +193,10 @@ export const a11yDefaults: A11ySettings = {
   colorBlindSafe: false,
   annotationScale: 1,
   singleKeysOnSlide: false,
+  colourSampler: false,
+  samplerHover: false,
+  samplerSize: 5,
+  samplerNames: "simple",
 };
 // ================================================================ end a11y
 

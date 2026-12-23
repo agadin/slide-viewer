@@ -1,7 +1,7 @@
 /**
  * Preferences ▸ Accessibility (settings.a11y). Owner: a11y (visual). Applied by lib/a11y.ts.
  */
-import { useSettings, type A11ySettings, type A11yTri } from "../lib/settings";
+import { SAMPLER_SIZES, useSettings, type A11ySettings, type A11yTri } from "../lib/settings";
 import { ANNOTATION_SCALES, TEXT_SCALES, useOsPrefs } from "../lib/a11y";
 import { Check, PrefGroup, PrefRow, Seg } from "./prefsUi";
 
@@ -61,6 +61,42 @@ export function AccessibilityPrefs() {
             onChange={(v) => set({ annotationScale: Number(v) })}
           />
         </PrefRow>
+      </PrefGroup>
+      <PrefGroup title="Colour sampler">
+        <PrefRow
+          label="Colour sampler"
+          help="Describes the slide's colour in words: a name such as “dark purple”, the hex and RGB values, and how two spots differ. It only names colours, never stains or structures. Adds a Colour tab, the eyedropper (I), K to sample under the keyboard cross-hair, and ⌥ (Alt) to peek."
+        >
+          <Check checked={!!a.colourSampler} onChange={(v) => set({ colourSampler: v })}>
+            colour sampler
+          </Check>
+        </PrefRow>
+        {a.colourSampler && (
+          <>
+            <PrefRow label="Live hover readout" help="A label next to the pointer always shows the colour under it. Screen readers aren't sent these.">
+              <Check checked={!!a.samplerHover} onChange={(v) => set({ samplerHover: v })}>
+                show the colour under the pointer
+              </Check>
+            </PrefRow>
+            <PrefRow label="Sample size" help="The colour is the average of a square this many screen pixels wide, so single dark specks don't change the name.">
+              <Seg
+                value={String(a.samplerSize)}
+                options={SAMPLER_SIZES.map((k) => [String(k), `${k} px`] as [string, string])}
+                onChange={(v) => set({ samplerSize: Number(v) })}
+              />
+            </PrefRow>
+            <PrefRow label="Colour names" help="Simple uses about a dozen everyday colour words. Detailed adds finer ones such as lilac, magenta, violet and salmon.">
+              <Seg
+                value={a.samplerNames}
+                options={[
+                  ["simple", "Simple"],
+                  ["detailed", "Detailed"],
+                ]}
+                onChange={(v) => set({ samplerNames: v })}
+              />
+            </PrefRow>
+          </>
+        )}
       </PrefGroup>
     </>
   );

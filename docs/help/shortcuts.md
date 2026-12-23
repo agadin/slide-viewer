@@ -91,6 +91,17 @@ The keyboard cursor is a cross-hair in the middle of the view. You move the slid
 | Esc | Cancel the drawing, then back to Pan, then clear the selection, then keyboard cursor off |
 | Tab | Leave the slide (it never keeps the focus) |
 
+## Colour sampler
+
+These keys only work when **Preferences ▸ Accessibility ▸ Colour sampler** is on. See [Colour sampler](accessibility.md#colour-sampler).
+
+| Key | Action |
+| --- | --- |
+| I | Eyedropper on / off: click the slide to sample a colour (⇧-click keeps it as A) |
+| K / ⇧K | Sample under the keyboard cursor (or the centre of the view); ⇧K keeps it as A |
+| Hold ⌥ (Alt) | Show the colour under the pointer while held |
+| Esc | Leave the eyedropper |
+
 ## Menus
 
 | Key | Action |

@@ -26,6 +26,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import OpenSeadragon from "openseadragon";
 import { isTilted, useStore } from "../lib/store";
+import { useSettings } from "../lib/settings";
 import { useViewerSettings } from "../lib/a11y"; // a11y(visual): was useSettings((s) => s.s.viewer)
 import { isIPhone, isTouchIOS, platform, tileUrl } from "../lib/backend";
 import { magFromUmPerPx } from "../lib/coords";
@@ -38,6 +39,7 @@ import { ScaleBar } from "./viewer/ScaleBar";
 import { TimeBar } from "./viewer/TimeBar";
 import { ZoomPresets } from "./viewer/ZoomPresets";
 import { ZSlider } from "./viewer/ZSlider";
+import { ColourSampler } from "./viewer/ColourSampler";
 import { Snapshot } from "./viewer/Snapshot";
 import { ToolHint } from "./annotations/ToolHint";
 import { MAX_ZOOM_PIXEL_RATIO } from "./viewer/viewMath";
@@ -355,6 +357,8 @@ export function SlideViewer() {
     [viewer, info, onFrame],
   );
 
+  // a11y: the colour sampler exists only while it is switched on in Preferences (SPEC.md ▸ Colour sampler)
+  const sampler = useSettings((st) => st.s.a11y.colourSampler);
   const tiltX = useStore((st) => st.view.tiltX);
   const tiltY = useStore((st) => st.view.tiltY);
   const tilted = isTilted({ tiltX, tiltY });
@@ -378,6 +382,7 @@ export function SlideViewer() {
             <ZSlider />
             <TimeBar />
             <Snapshot />
+            {sampler && <ColourSampler />}
           </>
         )}
         {!info && (
