@@ -1,6 +1,6 @@
 ---
 title: Accessibility
-blurb: Keyboard-only use, screen readers, larger text, high contrast and colour-blind-safe pins.
+blurb: Keyboard-only use, screen readers, larger text, high contrast, colour-blind-safe pins and a colour sampler.
 order: 9
 ---
 
@@ -59,6 +59,7 @@ Open **Preferences ▸ Accessibility** (**⌘,**).
 | Reduce motion | Zoom, pan and rotation jump straight to the new view, and nothing in the interface animates. **Follow system** uses your computer's "reduce motion" setting. |
 | Colour-blind-safe display | Draws a white edge round pins and outlines so they stand out on any stain, and writes the colour's name in each label (for example "245 µm · green"). |
 | Pin and label size | Draws pins and labels 125 %, 150 % or 200 % of normal, and makes them easier to click. The saved file is the same. |
+| Colour sampler | Describes the slide's colours in words. Off unless you turn it on. See [Colour sampler](#colour-sampler) below. |
 | Single-key shortcuts | When on, keys such as **P**, **N**, **+** and **[** only work while the slide has the focus. This stops speech input, or a stray key press in another part of the window, from changing tools or slides. Shortcuts with **⌘** or Ctrl always work. |
 
 On Windows, the app also follows **High contrast** themes (Settings ▸ Accessibility ▸ Contrast themes).
@@ -70,7 +71,37 @@ Pins have colours, but nothing in the app depends on telling colours apart:
 - **Name your pins.** The title is what counts for exam answers, not the colour. Your instructor's answer key uses titles too.
 - Turn on **colour-blind-safe display** (above) to see the colour's name in each label. The annotation list and screen readers always say the colour's name.
 - Pick colours that are far apart for you: the menu's colour submenu lists them by name.
+- Turn on the **[colour sampler](#colour-sampler)** to have any spot on the slide described in words.
 - To see the stain better, try the **Adjust** panel: **Grayscale** and **Contrast** make structures stand out by lightness, and [stain separation](adjustments-and-stains.md#stain-separation) shows the haematoxylin and eosin (or DAB) layers one at a time, so you don't have to tell pink from purple.
+
+## Colour sampler
+
+The colour sampler tells you, in words, what colour a spot on the slide is, for example "dark purple (#4B3C8C)" or "light pink". It can also say how two spots differ, for example "much darker and more purple". It's off until you turn it on, and nothing changes for anyone who doesn't.
+
+**Turn it on** in **Preferences ▸ Accessibility ▸ Colour sampler**. There you can also choose:
+
+| Setting | What it does |
+| --- | --- |
+| Live hover readout | A label next to the pointer always shows the colour under it. |
+| Sample size | The colour is the average of a square 1, 5 or 11 screen pixels wide (5 by default), so a single dark speck doesn't change the name. |
+| Colour names | **Simple** uses about a dozen everyday words (purple, pink, brown…). **Detailed** adds finer ones such as lilac, magenta, violet and salmon. |
+
+**Take a sample:**
+
+- **Eyedropper**: press **I** (or **Eyedropper** in the Colour tab), then click the slide. Dragging still moves the slide and scrolling still zooms. **Esc** or **I** leaves the eyedropper. On a touch screen, tap.
+- **Keyboard**: press **K** to sample under the keyboard cursor (**X**), or at the centre of the view when the cursor is off.
+- **Peek**: hold **⌥** (Alt) to see the colour under the pointer without taking a sample.
+
+Each sample you take is read out by screen readers. The hover label and the peek aren't, so they don't interrupt.
+
+**The Colour tab** in the panel on the right shows the latest sample (its name, hex and RGB values), the reference **A**, and this slide's samples. The samples are kept until you open another slide, and they are never saved in your annotation file.
+
+- **Compare with A.** Press **⇧K**, ⇧-click with the eyedropper, or choose **Set as A** in the list. Every later sample then says how it differs from A, for example "darker and more purple".
+- **Compare any two.** Tick two samples in the list.
+
+**With adjustments.** When the **Adjust** panel changes the picture (for example Greyscale), the sampler gives both colours: the slide's own colour and the colour on screen, for example "light pink (#F0A0C8); shown as light grey (#B4B4B4) with adjustments".
+
+**Exams.** The sampler only names colours. It never says what a structure is or which stain it is. It tells you what someone with typical colour vision sees, and nothing more, so it gives nothing away in a practical exam. If you aren't sure you may use it in an exam, ask your instructor.
 
 ## Known limitations
 

@@ -154,6 +154,29 @@ context menus and keyboard-first interaction. Read MSG `Grader.tsx`, `SlideViewe
 it feels. Toolbar tools: Pan (V), Pin (P), Ruler (R), Freehand (F), Circle (C), Rectangle (B).
 Delete removes the selection, ⌘Z/⌘⇧Z undo and redo, double-click renames, and arrow keys/[ ] step through slides in the folder.
 
+## Colour sampler (accessibility; agreed with the user, 2026-12-22)
+
+A tool that describes the slide's colour in words for colour-blind and low-vision students.
+
+- **Off by default. The default experience is unchanged**: with it off there's no Colour tab, no eyedropper,
+  and no I / K / ⌥ behaviour; nothing else moves or looks different.
+- **Exam-safe**: it describes only colour (name, lightness, hex/RGB), never a stain, structure or tissue
+  ("purple", never "nucleus" or "haematoxylin"). That's the same information sighted classmates get by looking.
+  It never reads annotations or answer keys, and nothing is written to the `.ndpa`. So there's no instructor lock.
+- **Preferences ▸ Accessibility ▸ Colour sampler**: *Colour sampler* on/off (eyedropper, cross-hair key, ⌥ peek,
+  Colour tab); *Live hover readout* on/off (separate, because a label following the mouse can get in the way);
+  *Sample size* 1 / 5 / 11 px averaged (default 5); *Colour names* Simple / Detailed.
+- **Sampling**: **I** = eyedropper tool (click samples; drag still pans, scroll still zooms); **K** = sample under
+  the keyboard cross-hair (X); hold **⌥** = peek at the colour under the pointer; hover = live label (if on).
+  Touch (web/iPad): press and hold with the eyedropper.
+- **Text**: a colour name with lightness ("dark purple"; Detailed adds lilac, magenta, salmon…), hex and RGB.
+  It reports both the raw slide colour and the colour shown on screen when the Adjust panel changes it.
+- **Where it shows**: a label beside the pointer or cross-hair with a swatch; a **Colour** side-panel tab (only
+  when on) with the current reading, a reference slot **A** (⇧K / ⇧-click keeps a sample: later samples say
+  "darker and bluer than A"), and a history with swatches (tick any two to compare). Taken samples (eyedropper,
+  K) are announced to screen readers; hover and peek never are.
+- **History** is per slide and for this session only, in memory.
+
 ## What was copied from MSG
 
 The Tauri project (config, capabilities, icons, Entitlements, build.rs), `src-tauri/src/*`, `tools/fetch-openslide.sh`,

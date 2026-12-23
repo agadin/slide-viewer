@@ -76,7 +76,8 @@ New here? Start with [getting started](docs/help/getting-started.md) (on an iPad
   [measuring](docs/help/measuring.md)).
 - **Accessible**: everything works from the keyboard, including placing pins with a keyboard cursor
   (**X**); screen-reader labels and announcements; text up to 200%; high contrast; reduced motion and
-  colour-blind-safe annotations ([accessibility](docs/help/accessibility.md)).
+  colour-blind-safe annotations, and an optional colour sampler that describes the slide's colours in words
+  ([accessibility](docs/help/accessibility.md)).
 - **Tidy by default**: the tool bar and zoom bar are hidden until you want them (Preferences ▸ Viewing),
   and the side panels slide over the image rather than squeezing it.
 

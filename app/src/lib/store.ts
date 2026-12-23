@@ -127,7 +127,7 @@ export const isTilted = (v: Pick<ViewSlice, "tiltX" | "tiltY">) => Math.abs(v.ti
 const initialView: ViewSlice = { rotation: 0, z: 0, t: 0, playing: false, zoom: 1, umPerScreenPx: null, magnification: null, homeNonce: 0, tiltX: 0, tiltY: 0 };
 
 // ---------------------------------------------------------------- ui (shared)
-export type PanelTab = "annotations" | "description" | "adjust";
+export type PanelTab = "annotations" | "description" | "adjust" | "colour";
 export interface MenuItemSpec {
   label: string;
   shortcut?: string;
