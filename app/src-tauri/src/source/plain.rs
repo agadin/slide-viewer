@@ -244,7 +244,6 @@ fn open_tiff(path: &str) -> Result<(Pyramid, Option<(f64, f64)>), String> {
         }
     }
     let colormap = if matches!(ct, ColorType::Palette(_)) { d.get_tag_u16_vec(Tag::ColorMap).ok() } else { None };
-    let white_is_zero = d.find_tag_unsigned::<u16>(Tag::PhotometricInterpretation).ok().flatten() == Some(0);
 
     let _guard = DISK_BUILD.lock().unwrap();
     if let Some(p) = cached_disk_pyramid(path) {
@@ -258,7 +257,8 @@ fn open_tiff(path: &str) -> Result<(Pyramid, Option<(f64, f64)>), String> {
     for i in 0..n {
         let (dw, dh) = d.chunk_data_dimensions(i);
         let data = d.read_chunk(i).map_err(|e| e.to_string())?;
-        let rgb = samples_to_rgb(data, ct, (dw * dh) as usize, colormap.as_deref(), white_is_zero)?;
+        // not white_is_zero: `read_chunk` has already turned those the right way round
+        let rgb = samples_to_rgb(data, ct, (dw * dh) as usize, colormap.as_deref(), false)?;
         let (x, y) = if tiled { ((i % across) * cw, (i / across) * ch) } else { (0, i * ch) };
         canvas.write_rect(x, y, dw, dh, &rgb)?;
     }
@@ -706,5 +706,309 @@ mod tests {
         let again = cached_disk_pyramid(path).expect("reused");
         assert_eq!(again.levels[0].size(), (10, 10));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    use super::super::fixtures::{self, long, max_diff, set, short, tiff, window, Dir, TestDir, V};
+
+    /// An uncompressed TIFF directory: strips of `rows` rows of raw samples.
+    fn raw_dir(w: u32, h: u32, photometric: u16, bits: &[u16], rows: u32, strips: Vec<Vec<u8>>) -> Dir {
+        vec![
+            (256, long(w)),
+            (257, long(h)),
+            (258, V::Short(bits.to_vec())),
+            (259, short(1)),
+            (262, short(photometric)),
+            (277, short(bits.len() as u16)),
+            (278, long(rows)),
+            (279, V::Long(strips.iter().map(|s| s.len() as u32).collect())),
+            (273, V::Data(strips)),
+        ]
+    }
+
+    /// Full resolution of an image opened from a TIFF with these directories.
+    fn pixels(d: &TestDir, dir: &Dir) -> RgbImage {
+        let s = PlainSource::open(&d.file("t.tif", &tiff(std::slice::from_ref(dir)))).unwrap_or_else(|e| panic!("{e}"));
+        let (w, h) = (s.info.width, s.info.height);
+        s.tile(dz_max_level(w, h), 0, 0, 0).unwrap()
+    }
+
+    /// Scanned greyscale TIFFs often store white as 0: they must not come out as a negative.
+    #[test]
+    fn white_is_zero_tiffs_are_not_negatives() {
+        let d = TestDir::new("plain-white0");
+        let greys = |i: &RgbImage| i.pixels().map(|p| p.0).collect::<Vec<_>>();
+        // photometric 1: 0 is black; photometric 0: 0 is white
+        let eight = |ph| raw_dir(3, 2, ph, &[8], 1, vec![vec![0, 100, 255], vec![10, 20, 30]]);
+        assert_eq!(greys(&pixels(&d, &eight(1))), [0, 100, 255, 10, 20, 30].map(|g| [g; 3]));
+        assert_eq!(greys(&pixels(&d, &eight(0))), [255, 155, 0, 245, 235, 225].map(|g| [g; 3]));
+        let sixteen = |ph| raw_dir(2, 1, ph, &[16], 1, vec![vec![0, 0, 0xFF, 0x64]]);
+        assert_eq!(greys(&pixels(&d, &sixteen(1))), [[0; 3], [100; 3]]);
+        assert_eq!(greys(&pixels(&d, &sixteen(0))), [[255; 3], [155; 3]]);
+        // one bit per pixel (a fax or a drawing): 1010 0000 1
+        let one = |ph| raw_dir(9, 1, ph, &[1], 1, vec![vec![0b1010_0000, 0b1000_0000]]);
+        let bits = [255, 0, 255, 0, 0, 0, 0, 0, 255u8];
+        assert_eq!(greys(&pixels(&d, &one(1))), bits.map(|g| [g; 3]));
+        assert_eq!(greys(&pixels(&d, &one(0))), bits.map(|g| [255 - g; 3]));
+    }
+
+    /// Colour layouts, each written by hand.
+    #[test]
+    fn tiff_colour_layouts() {
+        let d = TestDir::new("plain-colours");
+        let px = |dir: &Dir| pixels(&d, dir).pixels().map(|p| p.0).collect::<Vec<_>>();
+        // 16-bit RGB: the high bytes
+        let v: Vec<u8> = [0x1234u16, 0xFFFF, 0x00FF, 0x8000, 0x0100, 0xFE00].iter().flat_map(|x| x.to_le_bytes()).collect();
+        assert_eq!(px(&raw_dir(2, 1, 2, &[16; 3], 1, vec![v])), [[0x12, 255, 0], [0x80, 1, 0xFE]]);
+        // RGBA: shown over white
+        let mut dir = raw_dir(3, 1, 2, &[8; 4], 1, vec![vec![10, 20, 30, 255, 10, 20, 30, 0, 100, 200, 0, 51]]);
+        dir.push((338, short(2)));
+        assert_eq!(px(&dir), [[10, 20, 30], [255, 255, 255], [224, 244, 204]]);
+        // CMYK: no ink is white, full magenta + yellow is red, full black is black, half black halves
+        let dir = raw_dir(4, 1, 5, &[8; 4], 1, vec![vec![0, 0, 0, 0, 0, 255, 255, 0, 0, 0, 0, 255, 0, 51, 255, 155]]);
+        assert_eq!(px(&dir), [[255, 255, 255], [255, 0, 0], [0, 0, 0], [100, 80, 0]]);
+        // planar (all reds, then greens, then blues) goes through the image crate
+        let mut dir = raw_dir(2, 1, 2, &[8; 3], 1, vec![vec![1, 2], vec![3, 4], vec![5, 6]]);
+        dir.push((284, short(2)));
+        assert_eq!(px(&dir), [[1, 3, 5], [2, 4, 6]]);
+    }
+
+    /// Tiles and strips land where they belong, with the padding of edge tiles left out.
+    #[test]
+    fn tiff_pieces_are_placed() {
+        let d = TestDir::new("plain-pieces");
+        let img = pattern(70, 50);
+        let mut dir = raw_dir(70, 50, 2, &[8; 3], 50, vec![]);
+        dir.retain(|(t, _)| ![273, 278, 279].contains(t));
+        let tiles: Vec<Vec<u8>> = (0..20).map(|i| window(&img, i % 5 * 16, i / 5 * 16, 16, 16).into_raw()).collect();
+        dir.extend([(322, short(16)), (323, short(16)), (325, V::Long(vec![768; 20])), (324, V::Data(tiles))]);
+        assert!(pixels(&d, &dir) == img);
+        let strips = (0..5).map(|i| window(&img, 0, i * 12, 70, 12.min(50 - i as u32 * 12)).into_raw()).collect();
+        assert!(pixels(&d, &raw_dir(70, 50, 2, &[8; 3], 12, strips)) == img);
+        // cut off in the pixels: an error, not a half-empty picture
+        let whole = tiff(&[raw_dir(70, 50, 2, &[8; 3], 50, vec![img.clone().into_raw()])]);
+        let mut cut = whole.clone();
+        let at = (cut.len() as u32 - 100).to_le_bytes();
+        let entry = cut.windows(4).rposition(|w| w == [17, 1, 4, 0]).unwrap();
+        cut[entry + 8..entry + 12].copy_from_slice(&at);
+        assert!(PlainSource::open(&d.file("cut.tif", &cut)).is_err());
+    }
+
+    /// Scale and description come from the TIFF's own tags.
+    #[test]
+    fn tiff_calibration_tags() {
+        let d = TestDir::new("plain-mpp");
+        let mpp = |tags: Dir| {
+            let mut dir = raw_dir(3, 2, 1, &[8], 2, vec![vec![9; 6]]);
+            tags.into_iter().for_each(|(t, v)| set(&mut dir, t, v));
+            let i = PlainSource::open(&d.file("m.tif", &tiff(&[dir]))).unwrap().info;
+            (i.mpp_x, i.mpp_y, i.calibrated)
+        };
+        assert_eq!(mpp(vec![(282, V::Ratio(80_000, 2)), (283, V::Ratio(20_000, 1)), (296, short(3))]), (0.25, 0.5, true));
+        assert_eq!(mpp(vec![(282, V::Ratio(50_800, 1)), (283, V::Ratio(25_400, 1))]), (0.5, 1.0, true), "inches by default");
+        assert_eq!(mpp(vec![(282, V::Ratio(2, 1)), (283, V::Ratio(4, 1)), (296, short(1)), (270, V::Ascii("ImageJ=1.5\nunit=micron".into()))]), (0.5, 0.25, true));
+        assert_eq!(mpp(vec![(282, V::Ratio(5, 0)), (283, V::Ratio(5, 0)), (296, short(3))]), (1.0, 1.0, false));
+        assert_eq!(mpp(vec![(270, V::Ascii("Aperio|MPP = 0.25".into()))]), (0.25, 0.25, true));
+    }
+
+    #[test]
+    fn calibration_rules() {
+        let m = |x, y, unit, desc: &str| mpp_from_resolution(x, y, unit, desc);
+        assert_eq!(m(Some(20_000.0), Some(40_000.0), Some(3), ""), Some((0.5, 0.25)));
+        // one direction missing or implausible: the other counts for both
+        assert_eq!(m(Some(20_000.0), None, Some(3), ""), Some((0.5, 0.5)));
+        assert_eq!(m(Some(20_000.0), Some(0.0), Some(3), ""), Some((0.5, 0.5)));
+        assert_eq!(m(Some(20_000.0), Some(72.0), Some(3), ""), Some((0.5, 0.5)));
+        assert_eq!(m(Some(72.0), Some(20_000.0), Some(3), ""), Some((0.5, 0.5)));
+        assert_eq!(m(Some(-1.0), Some(20_000.0), Some(3), ""), None);
+        assert_eq!(m(Some(f64::INFINITY), None, Some(3), ""), None);
+        // the plausible range: above 0.001, up to 50 µm/px
+        assert_eq!(m(Some(200.0), None, Some(3), ""), Some((50.0, 50.0)));
+        assert_eq!(m(Some(199.0), None, Some(3), ""), None);
+        assert_eq!(m(Some(5e6), None, Some(3), ""), Some((0.002, 0.002)));
+        assert_eq!(m(Some(1e7), None, Some(3), ""), None);
+        // ImageJ units, per pixel
+        for (unit, per, want) in [("micron", 4.0, 0.25), ("microns", 4.0, 0.25), ("um", 4.0, 0.25), ("µm", 4.0, 0.25), ("\\u00B5m", 4.0, 0.25), ("mm", 4000.0, 0.25), ("nm", 0.004, 0.25), ("cm", 40_000.0, 0.25)] {
+            assert_eq!(m(Some(per), Some(per), Some(1), &format!("ImageJ=1.5\n unit={unit}\nmode=x")), Some((want, want)), "{unit}");
+        }
+        assert_eq!(m(Some(4.0), None, Some(1), "unit=inch"), None);
+        // an implausible MPP in the description falls back to the tags
+        assert_eq!(m(Some(40_000.0), None, Some(3), "Aperio|MPP = 0"), Some((0.25, 0.25)));
+        assert_eq!(m(None, None, None, "a\nmpp=0.5\nb"), Some((0.5, 0.5)));
+    }
+
+    /// PNG, BMP and JPEG headers, written by hand.
+    #[test]
+    fn density_in_headers() {
+        let png = |chunks: &[(&[u8], Vec<u8>)]| {
+            let mut v = b"\x89PNG\r\n\x1a\n".to_vec();
+            for (ty, data) in chunks {
+                v.extend_from_slice(&(data.len() as u32).to_be_bytes());
+                v.extend_from_slice(ty);
+                v.extend_from_slice(data);
+                v.extend_from_slice(&[0; 4]);
+            }
+            v
+        };
+        let phys = |x: u32, y: u32, unit: u8| [&x.to_be_bytes()[..], &y.to_be_bytes(), &[unit]].concat();
+        let m = |chunks: &[(&[u8], Vec<u8>)]| mpp_from_header(&png(chunks));
+        let ihdr = || (&b"IHDR"[..], vec![1; 13]);
+        assert_eq!(m(&[ihdr(), (b"pHYs", phys(4_000_000, 2_000_000, 1))]), Some((0.25, 0.5)));
+        assert_eq!(m(&[ihdr(), (b"tEXt", vec![0; 5]), (b"pHYs", phys(2_000_000, 0, 1))]), Some((0.5, 0.5)));
+        assert_eq!(m(&[ihdr(), (b"pHYs", phys(4_000_000, 4_000_000, 0))]), None, "unit 0: only an aspect ratio");
+        assert_eq!(m(&[ihdr(), (b"pHYs", phys(0, 4_000_000, 1))]), None);
+        assert_eq!(m(&[ihdr(), (b"IDAT", vec![0; 5]), (b"pHYs", phys(4_000_000, 4_000_000, 1))]), None, "after the pixels it doesn't count");
+        assert_eq!(m(&[ihdr(), (b"IEND", vec![]), (b"pHYs", phys(4_000_000, 4_000_000, 1))]), None);
+        let whole = png(&[ihdr(), (b"pHYs", phys(4_000_000, 2_000_000, 1))]);
+        (0..whole.len() - 4).for_each(|n| assert_eq!(mpp_from_header(&whole[..n]), None, "{n} bytes"));
+
+        let bmp = |x: i32, y: i32| {
+            let mut v = vec![0u8; 46];
+            v[..2].copy_from_slice(b"BM");
+            v[38..42].copy_from_slice(&x.to_le_bytes());
+            v[42..46].copy_from_slice(&y.to_le_bytes());
+            v
+        };
+        assert_eq!(mpp_from_header(&bmp(4_000_000, 2_000_000)), Some((0.25, 0.5)));
+        assert_eq!(mpp_from_header(&bmp(4_000_000, 0)), Some((0.25, 0.25)));
+        assert_eq!(mpp_from_header(&bmp(0, 4_000_000)), None);
+        assert_eq!(mpp_from_header(&bmp(-5, 4_000_000)), None);
+        assert_eq!(mpp_from_header(&bmp(2835, 2835)), None, "72 dpi");
+        assert_eq!(mpp_from_header(&bmp(4_000_000, 2_000_000)[..45]), None);
+
+        let jfif = |unit: u8, x: u16, y: u16| [&[0xFF, 0xE0, 0, 16][..], b"JFIF\0\x01\x01", &[unit], &x.to_be_bytes(), &y.to_be_bytes(), &[0, 0]].concat();
+        let j = |segs: &[Vec<u8>]| mpp_from_header(&[&[0xFF, 0xD8][..], &segs.concat()].concat());
+        assert_eq!(j(&[jfif(2, 20_000, 40_000)]), Some((0.5, 0.25)), "per cm");
+        assert_eq!(j(&[jfif(1, 50_800, 25_400)]), Some((0.5, 1.0)), "per inch");
+        assert_eq!(j(&[jfif(0, 20_000, 20_000)]), None, "only an aspect ratio");
+        assert_eq!(j(&[vec![0xFF, 0xDA, 0, 2], jfif(2, 20_000, 40_000)]), None, "after the scan header it doesn't count");
+        assert_eq!(j(&[vec![0xFF, 0xFE, 0, 5, 1, 2, 3], jfif(2, 20_000, 40_000)]), Some((0.5, 0.25)), "after a comment");
+        // EXIF (big-endian here) goes before JFIF, unless it has no density
+        let exif = |tags: &[(u16, u16, u32)], extra: &[u32]| {
+            let mut t = [&b"MM\0*"[..], &8u32.to_be_bytes(), &(tags.len() as u16).to_be_bytes()].concat();
+            tags.iter().for_each(|(tag, ty, v)| {
+                t.extend_from_slice(&[&tag.to_be_bytes()[..], &ty.to_be_bytes(), &1u32.to_be_bytes()].concat());
+                if *ty == 3 { t.extend_from_slice(&[(*v >> 8) as u8, *v as u8, 0, 0]) } else { t.extend_from_slice(&v.to_be_bytes()) }
+            });
+            t.extend_from_slice(&[0; 4]);
+            extra.iter().for_each(|v| t.extend_from_slice(&v.to_be_bytes()));
+            [&[0xFF, 0xE1][..], &(t.len() as u16 + 8).to_be_bytes(), b"Exif\0\0", &t].concat()
+        };
+        let both = [(282, 5, 50), (283, 5, 58), (296, 3, 3)];
+        assert_eq!(j(&[jfif(2, 20_000, 20_000), exif(&both, &[80_000, 2, 10_000, 1])]), Some((0.25, 1.0)));
+        assert_eq!(j(&[exif(&both, &[80_000, 0, 10_000, 1]), jfif(2, 20_000, 20_000)]), Some((0.5, 0.5)), "a zero denominator is skipped");
+        assert_eq!(j(&[exif(&[(282, 4, 40_000), (296, 3, 3)], &[])]), Some((0.25, 0.25)), "a whole number");
+        assert_eq!(j(&[exif(&[(282, 2, 40_000), (296, 3, 3)], &[])]), None, "text isn't a density");
+    }
+
+    /// Photos taken sideways (EXIF orientation) are turned upright.
+    #[test]
+    fn exif_orientation() {
+        let d = TestDir::new("plain-turn");
+        let img = fixtures::ramp(48, 16, 90);
+        let j = fixtures::jpeg(&img);
+        let exif = [&b"Exif\0\0II*\0"[..], &[8, 0, 0, 0, 1, 0, 0x12, 1, 3, 0, 1, 0, 0, 0, 6, 0, 0, 0, 0, 0, 0, 0]].concat();
+        let turned = [&j[..2], &[0xFF, 0xE1, 0, exif.len() as u8 + 2], &exif, &j[2..]].concat();
+        let s = PlainSource::open(&d.file("p.jpg", &turned)).unwrap();
+        assert_eq!((s.info.width, s.info.height), (16, 48));
+        // 6: the stored picture is turned 90° clockwise, so its left edge is on top
+        let want = RgbImage::from_fn(16, 48, |x, y| *fixtures::decode(&j).get_pixel(y, 15 - x));
+        assert!(s.tile(6, 0, 0, 0).unwrap() == want);
+    }
+
+    /// Transparent parts blend into white.
+    #[test]
+    fn half_transparent_png() {
+        let img = image::RgbaImage::from_fn(2, 1, |x, _| image::Rgba([100, 200, 0, if x == 0 { 51 } else { 255 }]));
+        let rgb = flatten_alpha(DynamicImage::ImageRgba8(img));
+        assert_eq!(rgb.into_raw(), [224, 244, 204, 100, 200, 0]);
+    }
+
+    /// Tiles of the smaller levels, the level list and the thumbnail.
+    #[test]
+    fn levels_tiles_and_thumbnail() {
+        let d = TestDir::new("plain-levels");
+        let img = fixtures::ramp(1200, 700, 60);
+        let p = d.0.join("a.png");
+        img.save(&p).unwrap();
+        let s = PlainSource::open(p.to_str().unwrap()).unwrap();
+        // only levels a tile can fill are listed: 1200, 600 and 300, not 150
+        assert_eq!(s.info.levels.iter().map(|l| (l.width, l.height, l.downsample)).collect::<Vec<_>>(), [(1200, 700, 1.0), (600, 350, 2.0), (300, 175, 4.0)]);
+        assert!(s.tile(11, 3, 1, 0).unwrap() == window(&img, 768, 256, 256, 256));
+        assert!(s.tile(11, 4, 2, 0).unwrap() == window(&img, 1024, 512, 176, 188));
+        // 4 × smaller: the pixel at (290, 170) covers 1160…1163, 680…683
+        let p = s.tile(9, 1, 0, 0).unwrap().get_pixel(290 - 256, 170).0;
+        assert!(p[1].abs_diff((1161.5 * 255.0 / 1200.0) as u8) <= 1 && p[2].abs_diff((681.5 * 255.0 / 700.0) as u8) <= 1, "{p:?}");
+        let t = s.associated("thumbnail").unwrap();
+        assert_eq!(t.dimensions(), (512, 299));
+        let p = t.get_pixel(256, 149).0;
+        assert!(p[1].abs_diff(127) <= 1 && p[2].abs_diff(127) <= 1, "{p:?}");
+        assert!(s.overview(600, 0).unwrap() == s.pyr.crop(1, 0, 0, 600, 350).unwrap(), "a level of that very size is used as it is");
+        assert_eq!(s.overview(5000, 0).unwrap().dimensions(), (1200, 700), "never enlarged");
+        assert!(max_diff(&s.overview(5000, 0).unwrap(), &img) == 0);
+    }
+
+    /// Large images go to disk; a finished pyramid is found again, an unfinished one isn't.
+    #[test]
+    fn disk_pyramids() {
+        let d = TestDir::new("plain-disk");
+        let path = d.file("big.png", b"not opened here");
+        let dir = cache_dir("plain").join(file_key(&path));
+        // one row more than 64 Mpx
+        let (canvas, on_disk) = level0_canvas(&path, 8192, 8193).unwrap();
+        assert!(matches!(canvas, Canvas::Disk { .. }) && canvas.size() == (8192, 8193));
+        assert_eq!(on_disk.as_deref(), Some(dir.as_path()));
+        assert!(cached_disk_pyramid(&path).is_none(), "not finished");
+        drop(canvas);
+        std::fs::write(dir.join("complete"), "8192 8193").unwrap();
+        drop(level0_canvas(&path, 8192, 8193).unwrap());
+        assert!(!dir.join("complete").exists(), "starting again takes the mark away");
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(level0_canvas(&path, 1 << 18, (1 << 18) + 1).is_err(), "more than 2^36 px");
+        let (canvas, on_disk) = level0_canvas(&path, 30, 20).unwrap();
+        assert!(matches!(canvas, Canvas::Mem(_)) && on_disk.is_none() && !dir.exists());
+    }
+
+    /// The disk cache keeps the five most recently used pyramids (and the new one makes six).
+    #[test]
+    fn old_disk_pyramids_are_removed() {
+        let d = TestDir::new("plain-prune");
+        let at = |p: &Path, s: u64| File::options().write(true).open(p).unwrap().set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000 + s)).unwrap();
+        let names = || {
+            let mut v: Vec<String> = std::fs::read_dir(&d.0).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into()).collect();
+            v.sort();
+            v
+        };
+        for (i, name) in ["e", "b", "g", "a", "f"].iter().enumerate() {
+            std::fs::create_dir(d.0.join(name)).unwrap();
+            touch(&d.0.join(name));
+            at(&d.0.join(name).join("used"), i as u64);
+        }
+        std::fs::write(d.0.join("file"), b"").unwrap();
+        prune_disk_cache(&d.0);
+        assert_eq!(names(), ["a", "b", "e", "f", "file", "g"], "five are kept");
+        for (i, name) in ["c", "d"].iter().enumerate() {
+            std::fs::create_dir(d.0.join(name)).unwrap();
+            touch(&d.0.join(name));
+            at(&d.0.join(name).join("used"), 10 + i as u64);
+        }
+        prune_disk_cache(&d.0);
+        assert_eq!(names(), ["a", "c", "d", "f", "file", "g"], "the two used longest ago are gone");
+        prune_disk_cache(&d.0.join("missing"));
+    }
+
+    #[test]
+    fn sample_layouts() {
+        let rgb = |v: Vec<u8>, ct, n| samples_to_rgb(DecodingResult::U8(v), ct, n, None, false);
+        assert_eq!(rgb(vec![1, 99, 2, 99], ColorType::GrayA(8), 2).unwrap(), [1, 1, 1, 2, 2, 2]);
+        assert_eq!(rgb(vec![1, 2, 3, 4, 5, 6, 7, 8], ColorType::Multiband { bit_depth: 8, num_samples: 4 }, 2).unwrap(), [1, 2, 3, 5, 6, 7]);
+        assert_eq!(rgb(vec![0, 51, 255, 155, 9], ColorType::CMYKA(8), 1).unwrap(), [100, 80, 0]);
+        assert!(rgb(vec![1, 2], ColorType::Multiband { bit_depth: 8, num_samples: 2 }, 1).is_err());
+        assert!(rgb(vec![1, 2, 3, 4, 5], ColorType::RGB(8), 2).is_err(), "too few samples");
+        assert_eq!(rgb(vec![1, 2, 3, 4, 5, 6, 7], ColorType::RGB(8), 2).unwrap(), [1, 2, 3, 4, 5, 6], "padding is left out");
+        assert!(rgb(vec![1], ColorType::Palette(8), 1).is_err(), "no colour map");
+        // an index past the end of the map is its last colour
+        let map: Vec<u16> = [1u16, 2, 3, 4, 5, 6].map(|v| v << 8).into();
+        assert_eq!(samples_to_rgb(DecodingResult::U8(vec![9]), ColorType::Palette(8), 1, Some(&map), false).unwrap(), [2, 4, 6]);
+        assert!(samples_to_rgb(DecodingResult::F32(vec![0.5]), ColorType::Gray(32), 1, None, false).is_err());
     }
 }
