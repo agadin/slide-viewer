@@ -84,6 +84,10 @@ impl SvsSource {
                 continue; // stripped: thumbnail, label, macro
             };
             let (Some(w), Some(h)) = (tiff.uint(i, TAG_WIDTH), tiff.uint(i, TAG_HEIGHT)) else { continue };
+            // a damaged file: zero would divide by zero below, and a crash closes the app
+            if [w, h, tw, th].iter().any(|v| !(1..=u32::MAX as u64).contains(v)) || tw.saturating_mul(th) > MAX_STITCH_PIXELS {
+                return Err("SVS level of impossible size".into());
+            }
             let compression = tiff.uint(i, TAG_COMPRESSION).unwrap_or(1);
             if !matches!(compression, 7 | 33003 | 33005) {
                 return Err(format!("SVS tiles with TIFF compression {compression} aren't handled"));
@@ -92,7 +96,7 @@ impl SvsSource {
             let counts = tiff.uints(i, TAG_TILE_COUNTS).ok_or("SVS level without tile byte counts")?;
             let across = (w as u32).div_ceil(tw as u32);
             let down = (h as u32).div_ceil(th as u32);
-            if offsets.len() < (across * down) as usize || counts.len() < offsets.len() {
+            if (offsets.len() as u64) < across as u64 * down as u64 || counts.len() < offsets.len() {
                 return Err("SVS level with too few tiles".into());
             }
             levels.push(Level {
@@ -161,6 +165,10 @@ impl SvsSource {
         let img = if len == 0 {
             RgbImage::from_pixel(l.tile_w, l.tile_h, Rgb([255, 255, 255])) // never scanned
         } else {
+            // before allocating: a damaged length can ask for more memory than there is
+            if off.saturating_add(len as u64) > self.tiff.file.metadata().map_err(|e| e.to_string())?.len() {
+                return Err("SVS tile past the end of the file".into());
+            }
             let raw = read_vec(&self.tiff.file, off, len)?;
             match l.compression {
                 7 => {
@@ -198,20 +206,23 @@ impl SvsSource {
         // the rectangle in this level's pixels, as OpenSlide reads it: ceil(w / ds) pixels from x / ds.
         // OpenSlide draws the level at that fractional position (1023.9 for 4096 at ds 4.0004), so the
         // nearest pixel matches it, where floor shifts the image by a pixel (mean difference 2.5 at 8×).
-        // Past the level's edge stays white.
-        let lx0 = ((x as f64 / l.ds).round().max(0.0) as u32).min(l.width);
-        let ly0 = ((y as f64 / l.ds).round().max(0.0) as u32).min(l.height);
+        // Outside the level stays white.
+        let (lx, ly) = ((x as f64 / l.ds).round() as i64, (y as f64 / l.ds).round() as i64);
         let lw = (w as f64 / l.ds).ceil().max(1.0) as u32;
         let lh = (h as f64 / l.ds).ceil().max(1.0) as u32;
         if lw as u64 * lh as u64 > MAX_STITCH_PIXELS {
             return Err("region too large".into());
         }
         let mut out = RgbImage::from_pixel(lw, lh, Rgb([255, 255, 255]));
-        let (lx1, ly1) = ((lx0 + lw).min(l.width), (ly0 + lh).min(l.height));
-        for ty in ly0 / l.tile_h..ly1.div_ceil(l.tile_h) {
-            for tx in lx0 / l.tile_w..lx1.div_ceil(l.tile_w) {
-                let t = self.native_tile(li, tx, ty)?;
-                image::imageops::overlay(&mut out, &*t, (tx * l.tile_w) as i64 - lx0 as i64, (ty * l.tile_h) as i64 - ly0 as i64);
+        let clip = |v: i64, max: u32| v.clamp(0, max as i64) as u32;
+        let (lx0, ly0) = (clip(lx, l.width), clip(ly, l.height));
+        let (lx1, ly1) = (clip(lx.saturating_add(lw as i64), l.width), clip(ly.saturating_add(lh as i64), l.height));
+        if lx1 > lx0 && ly1 > ly0 {
+            for ty in ly0 / l.tile_h..ly1.div_ceil(l.tile_h) {
+                for tx in lx0 / l.tile_w..lx1.div_ceil(l.tile_w) {
+                    let t = self.native_tile(li, tx, ty)?;
+                    image::imageops::overlay(&mut out, &*t, (tx * l.tile_w) as i64 - lx, (ty * l.tile_h) as i64 - ly);
+                }
             }
         }
         if (lw, lh) == (out_w, out_h) {
@@ -350,5 +361,241 @@ mod tests {
         write_svs(&q, 32, 32, 32, "ImageJ=1.5");
         assert!(SvsSource::open(q.to_str().unwrap()).is_err());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    use super::super::fixtures::{decode, jpeg, long, max_diff, ramp, sample_svs, segment, set, short, tiff, window, Dir, TestDir, V};
+
+    const DESC: &str = "Aperio Image Library v11|AppMag = 20|MPP = 0.4990";
+
+    /// One tiled level (JPEG tiles of `tile` × `tile`), and its picture as the tiles decode to it.
+    fn level(img: &RgbImage, tile: u32) -> (Dir, RgbImage) {
+        let (across, down) = (img.width().div_ceil(tile), img.height().div_ceil(tile));
+        let tiles: Vec<_> = (0..across * down).map(|i| jpeg(&window(img, (i % across * tile) as i64, (i / across * tile) as i64, tile, tile))).collect();
+        let mut seen = RgbImage::new(img.width(), img.height());
+        tiles.iter().zip(0..).for_each(|(t, i)| image::imageops::overlay(&mut seen, &decode(t), (i % across * tile) as i64, (i / across * tile) as i64));
+        let d = vec![
+            (256, long(img.width())),
+            (257, long(img.height())),
+            (259, short(7)),
+            (262, short(6)),
+            (322, long(tile)),
+            (323, long(tile)),
+            (325, V::Long(tiles.iter().map(|t| t.len() as u32).collect())),
+            (324, V::Data(tiles)),
+        ];
+        (d, seen)
+    }
+
+    /// 200 × 120 (red 40), 50 × 31 (red 120) and 25 × 15 (red 200), with a stripped thumbnail in between.
+    fn slide() -> (Vec<Dir>, Vec<RgbImage>) {
+        let (mut full, a) = level(&ramp(200, 120, 40), 32);
+        full.push((270, V::Ascii(DESC.into())));
+        let thumb = vec![(256, long(20)), (257, long(12)), (259, short(7)), (273, V::Data(vec![jpeg(&ramp(20, 12, 0))])), (279, long(9))];
+        let (mid, b) = level(&ramp(50, 31, 120), 16);
+        let (low, c) = level(&ramp(25, 15, 200), 16);
+        (vec![full, thumb, low, mid], vec![a, b, c])
+    }
+
+    fn open(d: &TestDir, dirs: &[Dir]) -> Result<SvsSource, String> {
+        SvsSource::open(&d.file("t.svs", &tiff(dirs)))
+    }
+
+    #[test]
+    fn levels_and_metadata() {
+        let d = TestDir::new("svs-meta");
+        let s = open(&d, &slide().0).unwrap();
+        assert_eq!((s.width, s.height, s.mpp, s.app_mag, s.description.as_str()), (200, 120, Some(0.499), Some(20.0), DESC));
+        assert_eq!((s.info.width, s.info.height, s.info.mpp_x, s.info.mpp_y, s.info.calibrated), (200, 120, 0.499, 0.499, true));
+        // the downsample is the mean of the two directions: 120 / 31 isn't quite 4
+        let l: Vec<_> = s.info.levels.iter().map(|l| (l.width, l.height, l.downsample)).collect();
+        assert_eq!(l, [(200, 120, 1.0), (50, 31, (4.0 + 120.0 / 31.0) / 2.0), (25, 15, 8.0)]);
+        assert_eq!(s.level_count(), 3);
+        // implausible scales are not a calibration
+        for (mpp, want) in [("0", None), ("-1", None), ("50", Some(50.0)), ("50.5", None), ("x", None)] {
+            let mut dirs = slide().0;
+            set(&mut dirs[0], 270, V::Ascii(format!("Aperio|MPP = {mpp}")));
+            let s = open(&d, &dirs).unwrap();
+            assert_eq!((s.mpp, s.info.calibrated, s.info.mpp_x), (want, want.is_some(), want.unwrap_or(1.0)), "MPP {mpp}");
+        }
+    }
+
+    /// Every rectangle at a level's own scale is that level's pixels, white outside the slide.
+    #[test]
+    fn regions_are_exact() {
+        let d = TestDir::new("svs-regions");
+        let (dirs, seen) = slide();
+        let s = open(&d, &dirs).unwrap();
+        for (x, y, w, h) in [(0, 0, 200, 120), (30, 31, 5, 3), (32, 64, 32, 32), (63, 95, 2, 2), (190, 110, 20, 20), (-10, -5, 30, 20), (-10, 50, 220, 4), (200, 0, 5, 5), (0, 120, 5, 5), (-5, 0, 5, 5)] {
+            let r = s.region(x, y, w, h, w as u32, h as u32).unwrap();
+            assert!(r == window(&seen[0], x, y, w as u32, h as u32), "{w} × {h} at {x}, {y}");
+        }
+        assert!(s.region(80, 40, 80, 80, 10, 10).unwrap() == window(&seen[2], 10, 5, 10, 10), "8 ×");
+        assert!(s.region(-80, 40, 160, 80, 20, 10).unwrap() == window(&seen[2], -10, 5, 20, 10), "8 ×, over the left edge");
+        // 4 × (3.94 of them): the middle level, a hair of resizing
+        let r = s.region(0, 0, 200, 120, 50, 30).unwrap();
+        assert!(r.get_pixel(25, 15).0[0].abs_diff(120) < 5, "{:?}", r.get_pixel(25, 15));
+        // 3 ×, or 4 × in one direction only: level 0, shrunk
+        for (ow, oh) in [(66, 40), (50, 60), (100, 30)] {
+            let r = s.region(0, 0, 200, 120, ow, oh).unwrap();
+            assert_eq!(r.dimensions(), (ow, oh));
+            let p = r.get_pixel(ow / 2, oh / 2).0;
+            assert!(p[0].abs_diff(40) < 5 && p[1].abs_diff(128) < 5 && p[2].abs_diff(128) < 6, "{p:?}");
+        }
+        for (w, h, ow, oh) in [(0, 5, 5, 5), (5, 0, 5, 5), (-1, 5, 5, 5), (5, 5, 0, 5), (5, 5, 5, 0), (8192, 8193, 8192, 8193)] {
+            assert!(s.region(0, 0, w, h, ow, oh).is_err(), "{w} × {h} → {ow} × {oh}");
+        }
+        // Deep-Zoom tiles, and the trait's region
+        assert!(s.tile(8, 0, 0, 0).unwrap() == seen[0]);
+        assert!(s.tile(5, 0, 0, 0).unwrap() == seen[2]);
+        assert!(s.tile(8, 1, 0, 0).is_err() && s.tile(9, 0, 0, 0).is_err());
+        assert!(SlideSource::region(&s, 4, 5, 6, 7, 6, 7, 0).unwrap() == window(&seen[0], 4, 5, 6, 7));
+    }
+
+    /// Shared JPEG tables, RGB tiles, and tiles the scanner skipped.
+    #[test]
+    fn kinds_of_tiles() {
+        let d = TestDir::new("svs-tiles");
+        let grey = RgbImage::from_fn(32, 32, |x, _| Rgb([x as u8 * 7; 3]));
+        let (mut dir, seen) = level(&grey, 16);
+        dir.push((270, V::Ascii(DESC.into())));
+        let whole = |dir: &Dir| open(&d, std::slice::from_ref(dir)).unwrap().region(0, 0, 32, 32, 32, 32).unwrap();
+        assert!(whole(&dir) == seen);
+        assert_eq!(open(&d, std::slice::from_ref(&dir)).unwrap().tile_format(), "JPEG YCbCr, 16×16 tiles");
+
+        // tag 347: the tables once per level, the tiles without them
+        let V::Data(tiles) = dir.iter().find(|(t, _)| *t == 324).unwrap().1.clone() else { panic!() };
+        let (mut tables, mut bare) = (vec![0xFF, 0xD8], Vec::new());
+        for (n, t) in tiles.iter().enumerate() {
+            let (mut i, mut b) = (2, vec![0xFF, 0xD8]);
+            while t[i + 1] != 0xDA {
+                let end = segment(&t[i - 2..], t[i + 1]).1 + i - 2;
+                match t[i + 1] {
+                    0xDB | 0xC4 if n == 0 => tables.extend_from_slice(&t[i..end]),
+                    0xDB | 0xC4 => {}
+                    _ => b.extend_from_slice(&t[i..end]),
+                }
+                i = end;
+            }
+            b.extend_from_slice(&t[i..]);
+            bare.push(b);
+        }
+        tables.extend_from_slice(&[0xFF, 0xD9]);
+        let mut shared = dir.clone();
+        set(&mut shared, 347, V::Undefined(tables));
+        set(&mut shared, 325, V::Long(bare.iter().map(|t| t.len() as u32).collect()));
+        set(&mut shared, 324, V::Data(bare));
+        assert!(whole(&shared) == seen);
+
+        // photometric 2: the three components are R, G and B. Those of a grey JPEG are (grey, 128, 128).
+        set(&mut dir, 262, short(2));
+        let r = whole(&dir);
+        for (p, g) in r.pixels().zip(seen.pixels()) {
+            assert!(p.0[0].abs_diff(g.0[0]) <= 1 && p.0[1].abs_diff(128) <= 1 && p.0[2].abs_diff(128) <= 1, "{p:?} for grey {g:?}");
+        }
+        assert_eq!(open(&d, std::slice::from_ref(&dir)).unwrap().tile_format(), "JPEG RGB, 16×16 tiles");
+
+        // a byte count of 0: never scanned, so white
+        let V::Long(mut counts) = dir.iter().find(|(t, _)| *t == 325).unwrap().1.clone() else { panic!() };
+        counts[1] = 0;
+        set(&mut dir, 262, short(6));
+        set(&mut dir, 325, V::Long(counts));
+        let r = whole(&dir);
+        assert!(window(&r, 16, 0, 16, 16) == RgbImage::from_pixel(16, 16, Rgb([255; 3])));
+        assert!(window(&r, 0, 16, 32, 16) == window(&seen, 0, 16, 32, 16));
+
+        for (c, p, want) in [(33003, 6, "JPEG 2000 YCbCr, 16×16 tiles"), (33005, 2, "JPEG 2000 RGB, 16×16 tiles"), (33005, 6, "JPEG 2000 RGB, 16×16 tiles")] {
+            set(&mut dir, 259, short(c));
+            set(&mut dir, 262, short(p));
+            let s = open(&d, std::slice::from_ref(&dir)).unwrap();
+            assert_eq!(s.tile_format(), want);
+            assert!(s.region(0, 0, 8, 8, 8, 8).is_err(), "these tiles aren't JPEG 2000");
+        }
+    }
+
+    /// Tiles read once are kept.
+    #[test]
+    fn native_tiles_are_cached() {
+        let d = TestDir::new("svs-cache");
+        let (dirs, seen) = slide();
+        let s = open(&d, &dirs).unwrap();
+        let _ = s.region(0, 0, 32, 32, 32, 32).unwrap();
+        std::fs::OpenOptions::new().write(true).open(d.0.join("t.svs")).unwrap().set_len(0).unwrap();
+        assert!(s.region(0, 0, 32, 32, 32, 32).unwrap() == window(&seen[0], 0, 0, 32, 32));
+        assert!(s.region(32, 0, 32, 32, 32, 32).is_err() && s.region(0, 32, 32, 32, 32, 32).is_err(), "other tiles were never read");
+        assert!(s.region(0, 0, 200, 120, 25, 15).is_err(), "nor was this level");
+    }
+
+    #[test]
+    fn files_it_refuses() {
+        let d = TestDir::new("svs-bad");
+        let change = |i: usize, tag: u16, v: Option<V>| {
+            let mut dirs = slide().0;
+            dirs[i].retain(|(t, _)| *t != tag);
+            v.into_iter().for_each(|v| dirs[i].push((tag, v)));
+            open(&d, &dirs)
+        };
+        assert!(change(0, 270, None).is_err(), "no description");
+        assert!(change(0, 259, Some(short(5))).is_err(), "LZW");
+        assert!(change(0, 324, None).is_err() && change(0, 325, None).is_err());
+        assert!(change(0, 324, Some(V::Long(vec![8; 27]))).is_err(), "7 × 4 tiles needed");
+        assert!(change(0, 325, Some(V::Long(vec![8; 27]))).is_err());
+        assert!(change(0, 324, Some(V::Long(vec![8; 28]))).is_ok());
+        // sizes no real level has (0 used to divide by zero)
+        for tag in [256, 257, 322, 323] {
+            assert!(change(0, tag, Some(long(0))).is_err(), "tag {tag} = 0");
+        }
+        assert!(change(0, 322, Some(long(u32::MAX))).is_err(), "tiles of 4 gigapixels");
+        let e = open(&d, &[vec![(270, V::Ascii(DESC.into()))]]).err().unwrap();
+        assert_eq!(e, "SVS without tiled levels");
+        // a tile that runs past the end of the file
+        let counts = V::Long(vec![u32::MAX; 28]);
+        assert!(change(0, 325, Some(counts)).unwrap().region(0, 0, 8, 8, 8, 8).is_err());
+    }
+
+    /// Cut short, or with any byte outside the tiles changed: an error or a picture, never a
+    /// crash (the released app stops on a panic).
+    #[test]
+    fn damaged_files_never_crash() {
+        let d = TestDir::new("svs-damaged");
+        let (mut full, _) = level(&ramp(40, 24, 40), 32);
+        full.push((270, V::Ascii(DESC.into())));
+        let good = tiff(&[full, level(&ramp(10, 6, 90), 16).0]);
+        let read = |bytes: &[u8]| {
+            if let Ok(s) = SvsSource::open(&d.file("d.svs", bytes)) {
+                let _ = s.region(0, 0, 40, 24, 40, 24);
+                let _ = s.region(0, 0, 40, 24, 10, 6);
+            }
+        };
+        for n in (0..good.len()).step_by(41) {
+            read(&good[..n]);
+        }
+        // everything but the tiles: their JPEGs end in FF D9 and start with FF D8
+        let first = good.windows(2).position(|w| w == [0xFF, 0xD8]).unwrap();
+        let jpegs: Vec<_> = (0..good.len() - 2).filter(|&i| good[i..i + 3] == [0xFF, 0xD8, 0xFF]).collect();
+        let ends: Vec<_> = (0..good.len() - 1).filter(|&i| good[i..i + 2] == [0xFF, 0xD9]).collect();
+        let last_of_level_0 = ends[1] + 2;
+        for i in (0..first).chain(last_of_level_0..jpegs[2]).chain(ends[2] + 2..good.len()) {
+            for v in [0, 255] {
+                let mut bad = good.clone();
+                bad[i] = v;
+                read(&bad);
+            }
+        }
+    }
+
+    /// The bundled Aperio sample: its size and scale, and (with OpenSlide) the same pixels.
+    #[test]
+    fn bundled_sample() {
+        let s = SvsSource::open(&sample_svs()).unwrap();
+        assert_eq!((s.width, s.height, s.mpp, s.app_mag), (2220, 2967, Some(0.499), Some(20.0)));
+        assert_eq!(s.tile_format(), "JPEG RGB, 240×240 tiles");
+        #[cfg(not(target_os = "ios"))]
+        if super::super::fixtures::has_openslide() {
+            let os = super::super::openslide::OpenSlideSource::open(&sample_svs()).unwrap();
+            for (level, x, y) in [(12, 0, 0), (12, 5, 6), (12, 8, 11), (11, 4, 5)] {
+                let diff = max_diff(&s.tile(level, x, y, 0).unwrap(), &os.tile(level, x, y, 0).unwrap());
+                assert!(diff <= 3, "level {level}, tile {x}, {y}: {diff}");
+            }
+        }
     }
 }
