@@ -9,8 +9,9 @@
 //    identical to Micro Speed Grader's current ndpa.ts (when that repo is on this machine);
 //  - coordinates: the NDPI's own TIFF tags / OpenSlide properties for VMS104.ndpi.
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { JSDOM } from "jsdom";
 import { dataDir, eq, ok, test } from "./harness";
 import { loadNdpa, parseNdpa, serializeNdpa } from "../src/lib/ndpa";
@@ -29,19 +30,18 @@ const ndpaFiles = () => (fs.existsSync(dataDir) ? fs.readdirSync(dataDir).filter
 let xmllint: boolean | null = null;
 /** null = well formed; otherwise the parser's complaint */
 function wellFormed(xml: string): string | null {
-  if (xmllint === null) {
-    try {
-      execFileSync("xmllint", ["--version"], { stdio: "ignore" });
-      xmllint = true;
-    } catch {
-      xmllint = false;
-    }
-  }
+  xmllint ??= spawnSync("xmllint", ["--version"], { stdio: "ignore", timeout: 60_000 }).status === 0;
   if (xmllint) {
+    // From a file, not `input:`. On macOS the end of a piped stdin sometimes never reached the child, and both
+    // processes then waited for ever.
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sv-xml-"));
     try {
-      execFileSync("xmllint", ["--noout", "-"], { input: xml, stdio: ["pipe", "ignore", "pipe"] });
-    } catch (e) {
-      return `xmllint: ${String((e as { stderr?: Buffer }).stderr ?? e).slice(0, 300)}`;
+      const f = path.join(dir, "a.xml");
+      fs.writeFileSync(f, xml);
+      const r = spawnSync("xmllint", ["--noout", f], { encoding: "utf8", stdio: ["ignore", "ignore", "pipe"], timeout: 60_000 });
+      if (r.status !== 0) return `xmllint: ${r.error ?? r.stderr.slice(0, 300)}`;
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
     }
   }
   if (dom(xml).getElementsByTagName("parsererror").length) return "jsdom: parsererror";
@@ -221,7 +221,7 @@ test("oracle: nm <-> image px on VMS104.ndpi", () => {
   const slide = path.join(MSG_IMAGES, "VMS104.ndpi");
   let live = VMS104;
   try {
-    const props = execFileSync("openslide-show-properties", [slide], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+    const props = execFileSync("openslide-show-properties", [slide], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 60_000 });
     const p = (k: string) => Number(props.match(new RegExp(`^${k.replace(/[.[\]]/g, "\\$&")}: '([^']*)'`, "m"))?.[1]);
     live = {
       width: p("openslide.level[0].width"),

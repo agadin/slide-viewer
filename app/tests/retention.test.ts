@@ -76,7 +76,7 @@ function readZip(b: Uint8Array) {
   return files;
 }
 
-const hasUnzip = () => spawnSync("unzip", ["-v"], { stdio: "ignore" }).status === 0;
+const hasUnzip = () => spawnSync("unzip", ["-v"], { stdio: "ignore", timeout: 60_000 }).status === 0;
 
 test("zip: CRC-32 and a store-only archive that reads back", () => {
   eq(crc32(enc.encode("123456789")), 0xcbf43926, "CRC-32 of \"123456789\" is 0xCBF43926");
@@ -107,9 +107,9 @@ test("zip: CRC-32 and a store-only archive that reads back", () => {
     try {
       const f = path.join(dir, "a.zip");
       fs.writeFileSync(f, z);
-      const t = spawnSync("unzip", ["-t", f], { encoding: "utf8" });
+      const t = spawnSync("unzip", ["-t", f], { encoding: "utf8", timeout: 60_000 });
       ok(t.status === 0 && /No errors detected/.test(t.stdout), `unzip -t: no errors${t.status ? ` (${t.stdout}${t.stderr})` : ""}`);
-      const p = spawnSync("unzip", ["-p", f, "VMS104.ndpi.ndpa"], { encoding: "utf8" });
+      const p = spawnSync("unzip", ["-p", f, "VMS104.ndpi.ndpa"], { encoding: "utf8", timeout: 60_000 });
       eq(p.stdout, xml, "unzip -p gives the .ndpa back");
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
