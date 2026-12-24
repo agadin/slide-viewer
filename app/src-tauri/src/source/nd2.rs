@@ -524,6 +524,9 @@ pub fn attrs_from(v: &Var) -> Result<Attrs, String> {
     }
     let tight = a.tight_row();
     let rb = n("uiWidthBytes").map(|r| r as usize).unwrap_or(0);
+    if rb as u64 > 1 << 32 {
+        return Err(format!("ND2 rows of implausible length ({rb} bytes)"));
+    }
     Ok(Attrs { row_bytes: if rb >= tight { rb } else { tight }, ..a })
 }
 
@@ -739,7 +742,7 @@ pub struct LoopNest {
 
 impl LoopNest {
     pub fn new(loops: &[Loop], frames: usize) -> LoopNest {
-        let strides: Vec<usize> = (0..loops.len()).map(|k| loops[k + 1..].iter().map(|l| l.count.max(1)).product::<usize>().max(1)).collect();
+        let strides: Vec<usize> = (0..loops.len()).map(|k| loops[k + 1..].iter().fold(1usize, |a, l| a.saturating_mul(l.count.max(1)))).collect();
         let loops = loops.iter().zip(&strides).map(|(l, s)| Loop { count: l.count.min(frames / s).max(1), ..l.clone() }).collect();
         LoopNest { loops, strides }
     }
@@ -965,7 +968,7 @@ pub fn jp2_boxes(f: &mut File) -> Result<Vec<([u8; 4], u64, u64)>, String> {
             1 => break,
             l => (8, l),
         };
-        if bl < hl || p + bl > len {
+        if bl < hl || bl > len - p {
             break;
         }
         out.push((typ, p + hl, bl - hl));
@@ -999,11 +1002,9 @@ fn legacy_xml(f: &mut File, boxes: &[([u8; 4], u64, u64)]) -> Result<LegacyXml, 
                 x.calibration = parse_xml(&b).num_at("dCalibration");
             }
         } else if root.starts_with("<Calibration ") {
-            if let Some(i) = String::from_utf8_lossy(&b).find("Calibration_11=\"") {
-                let s = String::from_utf8_lossy(&b[i + 16..]).to_string();
-                let v = s.split('"').next().and_then(|v| v.parse().ok());
-                x.calibration = x.calibration.or(v);
-            }
+            let s = String::from_utf8_lossy(&b);
+            let v = s.split("Calibration_11=\"").nth(1).and_then(|v| v.split('"').next()).and_then(|v| v.parse().ok());
+            x.calibration = x.calibration.or(v);
         } else if root.starts_with("<AdvancedImageAttributes") {
             x.attributes = Some(parse_xml(&b));
         } else if root.starts_with("<MetadataSeq") {
@@ -1128,6 +1129,11 @@ impl Nd2Source {
         let mut frames: Vec<Option<(u64, u64)>> = Vec::new();
         for (name, r) in &map {
             if let Some(n) = name.strip_prefix("ImageDataSeq|").and_then(|s| s.strip_suffix('!')).and_then(|s| s.parse::<usize>().ok()) {
+                // frames count up from 0, so a number past the chunk count is damage (and only
+                // frames before the first gap are used)
+                if n >= map.len() {
+                    continue;
+                }
                 if n >= frames.len() {
                     frames.resize(n + 1, None);
                 }
@@ -1773,6 +1779,10 @@ mod tests {
     }
 
     fn synthetic(compression: i32) -> Vec<u8> {
+        nd2_file(&synthetic_chunks(compression))
+    }
+
+    fn synthetic_chunks(compression: i32) -> Vec<(String, Vec<u8>)> {
         let (w, h, pad) = (40u32, 30u32, 4usize);
         let row = w * 2 * 2 + pad as u32;
         let mut chunks = vec![
@@ -1799,7 +1809,7 @@ mod tests {
             data.extend(body);
             chunks.push((format!("ImageDataSeq|{i}!"), data));
         }
-        nd2_file(&chunks)
+        chunks
     }
 
     fn write_temp(name: &str, bytes: &[u8]) -> (PathBuf, String) {
@@ -2152,6 +2162,73 @@ mod tests {
         let f = synthetic(2);
         std::fs::write(&p, &f[..f.len() - 100]).unwrap();
         assert!(Nd2Source::open(&p).err().unwrap().contains("chunk map"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // ------------------------------------------------ damaged files
+
+    fn lv_u64(name: &str, v: u64) -> Vec<u8> {
+        let mut b = lv_head(5, name);
+        b.extend(v.to_le_bytes());
+        b
+    }
+
+    #[test]
+    fn absurd_frame_number_is_ignored() {
+        for n in ["99999999999", "18446744073709551615"] {
+            let mut chunks = synthetic_chunks(2);
+            chunks.push((format!("ImageDataSeq|{n}!"), vec![0; 16]));
+            let (dir, p) = write_temp("frameno", &nd2_file(&chunks));
+            let s = Nd2Source::open(&p).unwrap();
+            assert_eq!((s.info().z_planes.len(), s.info().time_points.len()), (3, 2), "the real frames still open");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn absurd_row_length_is_an_error() {
+        for compression in [2, 0] {
+            let mut chunks = synthetic_chunks(compression);
+            chunks[0].1 = lv_level(
+                "SLxImageAttributes",
+                &[lv_u32("uiWidth", 40), lv_u64("uiWidthBytes", i64::MAX as u64), lv_u32("uiHeight", 30), lv_u32("uiComp", 2), lv_u32("uiBpcInMemory", 16), lv_i32("eCompression", compression)],
+            );
+            let (dir, p) = write_temp("rowlen", &nd2_file(&chunks));
+            assert!(Nd2Source::open(&p).and_then(|s| s.tile(dz_max_level(40, 30), 0, 0, 0)).is_err());
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn absurd_loop_counts_stay_inside_the_frames() {
+        let n = LoopNest::new(&[lp(LOOP_TIME, 2), lp(LOOP_XY, 1 << 40), lp(LOOP_Z, 1 << 40)], 6);
+        assert_eq!((n.count(Axis::Time), n.count(Axis::Xy), n.count(Axis::Z)), (1, 1, 6));
+    }
+
+    #[test]
+    fn jp2_box_running_past_the_end_stops_the_walk() {
+        // a signature box, then a box whose 64-bit length takes the position back to 0
+        let mut b = JP2_SIGNATURE.to_vec();
+        b.extend(1u32.to_be_bytes());
+        b.extend(b"jp2c");
+        b.extend((u64::MAX - 11).to_be_bytes());
+        b.extend([0; 40]);
+        let (dir, p) = write_temp("jp2loop", &b);
+        let boxes = jp2_boxes(&mut File::open(&p).unwrap()).unwrap();
+        assert_eq!(boxes, vec![(*b"jP  ", 8, 4)]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn legacy_calibration_after_bytes_that_are_not_utf8() {
+        let x = b"<!-- \xB5\xB5\xB5\xB5\xB5\xB5\xB5\xB5 --><Calibration Calibration_11=\"0.65\"/>";
+        let mut b = ((x.len() + 8) as u32).to_be_bytes().to_vec();
+        b.extend(b"xml ");
+        b.extend(x);
+        let (dir, p) = write_temp("jp2cal", &b);
+        let mut f = File::open(&p).unwrap();
+        let boxes = jp2_boxes(&mut f).unwrap();
+        assert_eq!(legacy_xml(&mut f, &boxes).unwrap().calibration, Some(0.65));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
