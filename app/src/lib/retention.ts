@@ -99,7 +99,11 @@ export async function expireNow(downloadFirst: boolean, d: RetentionDeps = realD
 // ---------------------------------------------------------------- the app's side
 
 /** the expiry waiting for the student's answer (ExpiryDialog shows it) */
-export const useExpiry = create<{ pending: Expiry | null; busy: boolean }>(() => ({ pending: null, busy: false }));
+export const useExpiry = create<{ pending: Expiry | null; busy: boolean; /** why nothing was removed */ problem: string | null }>(() => ({
+  pending: null,
+  busy: false,
+  problem: null,
+}));
 
 let lastRecorded = 0;
 /** record a visit now (throttled; not while an expiry waits for an answer) */
@@ -128,12 +132,22 @@ export async function downloadAllAnnotations(): Promise<void> {
 /** the expiry dialog's buttons */
 export async function answerExpiry(downloadFirst: boolean): Promise<void> {
   if (useExpiry.getState().busy) return;
-  useExpiry.setState({ busy: true });
+  useExpiry.setState({ busy: true, problem: null });
   const st = useStore.getState();
   let removed = 0;
   try {
     // the open slide's latest edits belong in the .zip, and a save still under way must not land after the removal
     await st.flushAll();
+    const { save, saveError } = useStore.getState().annotations;
+    if (downloadFirst && (save === "error" || save === "dirty")) {
+      // the .zip is made of what the browser holds, so it lacks the latest edit: don't remove anything yet
+      await downloadArchive();
+      useExpiry.setState({
+        busy: false,
+        problem: `Your latest change to the open slide couldn't be saved${saveError ? ` (${saveError})` : ""}, so it isn't in the download. Nothing has been removed. Try again, or choose Remove to go on without it.`,
+      });
+      return;
+    }
     removed = await expireNow(downloadFirst);
   } catch (e) {
     st.setUi({ toast: { text: `Couldn't remove the old annotations: ${e instanceof Error ? e.message : e}`, kind: "error" } });

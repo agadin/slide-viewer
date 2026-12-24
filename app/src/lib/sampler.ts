@@ -70,6 +70,16 @@ function osdCanvas(viewer: OpenSeadragon.Viewer): HTMLCanvasElement | null {
   return c instanceof HTMLCanvasElement && c.clientWidth ? c : null;
 }
 
+/** the RGBA bytes of a part of an image */
+function crop(img: ImageData, x: number, y: number, w: number, h: number): Uint8ClampedArray {
+  const out = new Uint8ClampedArray(w * h * 4);
+  for (let j = 0; j < h; j++) {
+    const from = ((y + j) * img.width + x) * 4;
+    out.set(img.data.subarray(from, from + w * 4), j * w * 4);
+  }
+  return out;
+}
+
 /**
  * The colour of the slide around (x, y), CSS px relative to the viewer's canvas: the mean over a `size` × `size`
  * screen-px square. Null off the slide, or when the canvas can't be read.
@@ -96,8 +106,12 @@ export function readColour(viewer: OpenSeadragon.Viewer, x: number, y: number, s
   const st = useStore.getState().filters;
   let shown = null;
   if (st.enabled) {
-    const f = applyFiltersToImageData(img);
-    if (f !== img) shown = meanRgb(f.data);
+    // Sharpen looks at the pixels up to its radius away, so filter those too, then keep the square itself
+    const pad = st.params.sharpen > 0 ? Math.max(1, Math.round(st.params.sharpenRadius * (window.devicePixelRatio || 1))) : 0;
+    const px = Math.max(0, x0 - pad), py = Math.max(0, y0 - pad);
+    const area = pad ? g.getImageData(px, py, Math.min(cv.width, x1 + pad) - px, Math.min(cv.height, y1 + pad) - py) : img;
+    const f = applyFiltersToImageData(area);
+    if (f !== area) shown = meanRgb(pad ? crop(f, x0 - px, y0 - py, x1 - x0, y1 - y0) : f.data);
   }
   return { raw, shown: distinctShown(raw, shown) };
 }

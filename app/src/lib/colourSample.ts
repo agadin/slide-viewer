@@ -58,6 +58,9 @@ export function meanRgb(d: ArrayLike<number>): Rgb | null {
 /** the hue word for OKLCH, before lightness words are added */
 function hueWord(L: number, C: number, h: number, style: NameStyle): string {
   const d = style === "detailed";
+  // how pure the colour is, whatever its lightness: a pure red is about 0.4 from bright to nearly black, browns
+  // are about 0.25 or less
+  const purity = C / L;
   // reds and pinks wrap round 0°
   if (h >= 345 || h < 20) {
     if (L >= 0.72) return d && C < 0.09 ? "rose" : "pink";
@@ -65,8 +68,9 @@ function hueWord(L: number, C: number, h: number, style: NameStyle): string {
     return d ? (C < 0.12 ? "dusty pink" : "crimson") : h >= 345 ? "pink" : "red";
   }
   if (h < 45) {
-    if (L >= 0.72) return d ? "salmon" : "pink";
-    if (L < 0.5) return d ? "red-brown" : "brown";
+    if (L >= 0.72) return d ? "salmon" : h >= 35 && C >= 0.14 ? "orange" : "pink"; // coral is orange, not pink
+    // a dark red is brown only when it's dull; near orange, so are the lighter dull ones (sienna)
+    if (L < 0.5 ? purity < 0.3 : L < 0.62 && h >= 38 && purity < 0.26) return d ? "red-brown" : "brown";
     return "red";
   }
   if (h < 75) {
@@ -89,7 +93,7 @@ function hueWord(L: number, C: number, h: number, style: NameStyle): string {
     return h < 295 ? "violet" : "purple";
   }
   // 315–345: between purple and pink
-  if (!d) return L >= 0.7 ? "pink" : "purple";
+  if (!d) return L >= (h >= 335 ? 0.55 : 0.7) ? "pink" : "purple";
   return L >= 0.75 ? "pink" : "magenta";
 }
 

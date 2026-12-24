@@ -360,7 +360,7 @@ test("retention: removing expired annotations clears the open slide, so autosave
       "the open slide is emptied (items, undo history, document, description) before its file is read again",
     );
     eq([titles(), ann().undo.length, ann().redo.length, ann().description, ann().save], [[], 0, 0, "", "idle"], "…and is empty, with nothing to save, afterwards");
-    eq(useExpiry.getState(), { pending: null, busy: false }, "the dialog closes");
+    eq(useExpiry.getState(), { pending: null, busy: false, problem: null }, "the dialog closes");
     eq(await web.lastVisit(), clock.t, "the visit is recorded");
     eq(zips.length, 0, "Remove downloads nothing");
     const answered = clock.t;
@@ -436,7 +436,7 @@ test("retention: download first, then remove; a failed download removes nothing"
     await answerExpiry(true);
     eq((await store.keys()).sort(), keys, "the download failed: every file is still stored");
     eq(await web.lastVisit(), visit, "…the visit isn't recorded, so the next start asks again");
-    eq(useExpiry.getState(), { pending, busy: false }, "…the dialog stays, ready for another answer");
+    eq(useExpiry.getState(), { pending, busy: false, problem: null }, "…the dialog stays, ready for another answer");
     eq([titles(), ann().description], [["old pin"], "old description"], "…the open slide keeps its annotations");
     const toast = useStore.getState().ui.toast;
     ok(toast?.kind === "error" && toast.text.includes("the disk is full"), "…and the student is told why");
@@ -468,6 +468,34 @@ test("retention: download first, then remove; a failed download removes nothing"
   });
 });
 
+test("retention: download first removes nothing when the latest edit can't be saved", async () => {
+  await inWebApp(async ({ store, zips, web }) => {
+    const pending = useExpiry.getState().pending;
+    const keys = (await store.keys()).sort(), visit = await web.lastVisit();
+    const write = desktop.writeText;
+    desktop.writeText = () => Promise.reject(new Error("storage is full"));
+    useStore.getState().commit([...ann().items, pin("unsaved pin")]);
+    await answerExpiry(true);
+    eq((await store.keys()).sort(), keys, "every file is still stored");
+    eq([titles(), ann().save], [["old pin", "unsaved pin"], "error"], "the open slide keeps the edit");
+    const e = useExpiry.getState();
+    eq([e.pending, e.busy, await web.lastVisit()], [pending, false, visit], "the dialog stays, and the next start asks again");
+    ok(e.problem?.includes("storage is full") && e.problem.includes("Nothing has been removed"), "…and says why");
+    eq((await zipEntries(zips[0].blob)).length, 2, "what is stored was still downloaded");
+
+    desktop.writeText = write;
+    await answerExpiry(true);
+    ok((await zipEntries(zips[1].blob)).some((f) => f.text.includes("unsaved pin")), "trying again once it can be saved: the edit is in the .zip");
+    eq([(await store.keys()).sort(), useExpiry.getState().pending, useExpiry.getState().problem], [[LAST_VISIT_KEY], null, null], "…and everything is removed");
+  });
+  await inWebApp(async ({ store, zips }) => {
+    desktop.writeText = () => Promise.reject(new Error("storage is full"));
+    useStore.getState().commit([...ann().items, pin("unsaved pin")]);
+    await answerExpiry(false);
+    eq([(await store.keys()).sort(), zips.length, titles()], [[LAST_VISIT_KEY], 0, []], "Remove goes on without it");
+  });
+});
+
 test("retention: a failed removal is reported and can be tried again", async () => {
   await inWebApp(async ({ store, web }) => {
     const pending = useExpiry.getState().pending;
@@ -477,7 +505,7 @@ test("retention: a failed removal is reported and can be tried again", async () 
     await answerExpiry(false);
     const toast = useStore.getState().ui.toast;
     ok(toast?.kind === "error" && toast.text.includes("storage is locked"), "the student is told that the removal failed, and why");
-    eq(useExpiry.getState(), { pending, busy: false }, "the dialog stays, ready for another answer");
+    eq(useExpiry.getState(), { pending, busy: false, problem: null }, "the dialog stays, ready for another answer");
     eq(await web.lastVisit(), visit, "the visit isn't recorded, so the next start asks again too");
     eq(titles(), ["old pin"], "the open slide keeps its annotations");
     desktop.removeStoredAnnotations = remove;

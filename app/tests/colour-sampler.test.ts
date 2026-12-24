@@ -2,6 +2,7 @@
 import { eq, ok, test } from "./harness";
 import type OpenSeadragon from "openseadragon";
 import { announceLog } from "../src/lib/announce";
+import { applyFiltersToImageData } from "../src/lib/filters/pipeline";
 import { colourName, compareColours, describeReading, distinctShown, meanRgb, rgbText, toHex, type NameStyle, type Rgb } from "../src/lib/colourSample";
 import { a11yDefaults, mergeSettings, useSettings, type A11ySettings } from "../src/lib/settings";
 import {
@@ -90,7 +91,7 @@ test("colour sampler: greys, white and black, on both sides of each threshold", 
     [9, 42, 50, "near black"], [9, 43, 50, "very dark greyish teal"],
     [44, 48, 31, "near black"], [44, 48, 32, "very dark greyish green"],
     // L 0.2: too dark to have a hue
-    [45, 7, 2, "black"], [45, 7, 3, "very dark brown"],
+    [45, 7, 2, "black"], [45, 7, 3, "very dark red"],
   ]);
 });
 
@@ -147,7 +148,17 @@ test("colour sampler: simple hue words, on both sides of each threshold", () => 
     // h 282 and 315 (purple either side), L 0.7 from 315 to 345
     [68, 42, 179, "purple"], [68, 42, 178, "dark purple"],
     [213, 129, 249, "light purple"], [213, 128, 249, "light pink"],
-    [195, 137, 177, "purple"], [195, 137, 178, "light pink"],
+    [195, 137, 177, "pink"], [195, 137, 178, "light pink"],
+    // strong reds and dull browns, coral, and pinks from h 335
+    [215, 115, 206, "purple"], [215, 116, 206, "light pink"], // L.7 h315-335
+    [222, 78, 199, "purple"], [222, 78, 198, "pink"], // h335
+    [179, 54, 150, "purple"], [179, 55, 150, "pink"], // L.55
+    [144, 46, 42, "dark brown"], [144, 45, 42, "dark red"], // purity.3
+    [175, 77, 35, "brown"], [175, 76, 35, "red"], // purity.26
+    [163, 100, 81, "red"], [163, 100, 80, "brown"], // h38
+    [207, 96, 58, "brown"], [207, 97, 58, "red"], // L.62
+    [251, 133, 104, "light pink"], [251, 133, 103, "light orange"], // h35
+    [241, 136, 97, "light pink"], [242, 136, 97, "light orange"], // C.14
   ]);
 });
 
@@ -216,6 +227,18 @@ test("colour sampler: comparisons in words", () => {
     [[114, 129, 238], [130, 144, 255], "lighter"],
   ];
   for (const [a, b, want] of cases) eq(compareColours(a, b), want, `${toHex(b)} against ${toHex(a)}: ${want}`);
+});
+
+test("colour sampler: strong reds aren't brown, and browns aren't red", () => {
+  const rows: [Rgb, string, string][] = [
+    [[178, 34, 34], "red", "red"], [[139, 0, 0], "dark red", "dark red"], [[160, 24, 24], "dark red", "dark red"], [[70, 0, 0], "very dark red", "very dark red"],
+    [[160, 82, 45], "brown", "red-brown"], [[139, 69, 19], "brown", "red-brown"], [[122, 74, 42], "dark brown", "dark red-brown"], [[123, 63, 53], "dark brown", "dark red-brown"],
+    [[181, 68, 60], "red", "red"],
+    [[255, 127, 80], "light orange", "light salmon"], [[250, 128, 114], "light pink", "light salmon"], [[214, 100, 170], "pink", "magenta"],
+    // usual H&E and brown-stain colours
+    [[232, 160, 192], "light pink", "light pink"], [[110, 70, 150], "purple", "purple"], [[75, 60, 140], "dark purple", "dark violet"], [[150, 80, 150], "purple", "magenta"],
+  ];
+  for (const [c, simple, detailed] of rows) eq([colourName(c), colourName(c, "detailed")], [simple, detailed], toHex(c));
 });
 
 test("colour sampler: comparing hues either side of 0° (pink and red)", () => {
@@ -428,6 +451,26 @@ test("colour sampler: a reading has the shown colour only while Adjust changes i
     eq(read(), { raw: [240, 160, 200], shown: null }, "adjustments switched off");
     setAdjust(true, { brightness: 0.004 });
     eq(read(), { raw: [240, 160, 200], shown: null }, "a change too small to see");
+  });
+});
+
+test("colour sampler: with Sharpen on, the shown colour is the one on screen", () => {
+  withCanvas(() => {
+    // uneven colours, so every neighbour matters
+    const at = (x: number, y: number): Px => [(x * 37 + y * 11) % 200 + 20, (x * 13 + y * 53) % 200 + 20, (x * y * 7) % 200 + 20, 255];
+    const { viewer, g } = fakeViewer(20, 16, 1, at);
+    for (const [sharpen, sharpenRadius] of [[1, 1], [2, 3], [0.5, 5]])
+      for (const [x, y, size] of [[10, 8, 1], [10, 8, 5], [0, 0, 5], [19, 15, 5], [2, 14, 11]]) {
+        setAdjust(true, { sharpen, sharpenRadius, contrast: 0.2 });
+        // the whole picture filtered, as the screen shows it, then the same square
+        const whole = applyFiltersToImageData(g.getImageData(0, 0, 20, 16) as unknown as ImageData);
+        const left = Math.floor(x - size / 2 + 0.5), top = Math.floor(y - size / 2 + 0.5);
+        const px: number[] = [];
+        for (let j = Math.max(0, top); j < Math.min(16, top + size); j++)
+          for (let i = Math.max(0, left); i < Math.min(20, left + size); i++) px.push(...whole.data.subarray((j * 20 + i) * 4, (j * 20 + i) * 4 + 4));
+        const got = readColour(viewer, x, y, size)!;
+        eq(got.shown, distinctShown(got.raw, meanRgb(px)), `${size} px at ${x}, ${y}; Sharpen ${sharpen}, radius ${sharpenRadius}`);
+      }
   });
 });
 

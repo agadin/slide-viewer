@@ -450,6 +450,13 @@ async function axeScreens(ctx, page) {
       check(await page.evaluate(() => document.querySelector(".sv-expiry")?.contains(document.activeElement) && document.activeElement.textContent === "Download all first"), "web: the expiry dialog takes the focus, on Download all first");
       await audit(page, "web: expiry dialog");
       await shot(page, "web-expiry");
+      // the latest edit couldn't be saved: nothing removed, and the dialog says why
+      const problem = (p) => page.evaluate(async (p) => (await window.__svMod("/src/lib/retention.ts")).useExpiry.setState({ problem: p }), p);
+      await problem("Your latest change to the open slide couldn't be saved (storage is full), so it isn't in the download. Nothing has been removed. Try again, or choose Remove to go on without it.");
+      await page.waitForSelector(".sv-expiry [role=alert]");
+      await audit(page, "web: expiry dialog, edit not saved");
+      await shot(page, "web-expiry-problem");
+      await problem(null);
       await page.keyboard.press("Tab");
       check(await page.evaluate(() => document.activeElement?.textContent === "Remove"), "web: Tab moves to Remove inside the expiry dialog");
       await page.keyboard.press("Tab");
