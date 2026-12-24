@@ -25,6 +25,8 @@ pub mod vsi;
 pub mod zvi;
 #[cfg(all(test, not(target_os = "ios")))]
 mod compare_tests;
+#[cfg(test)]
+pub(crate) mod fixtures;
 
 use std::collections::HashMap;
 use std::io::Cursor;
@@ -705,5 +707,158 @@ mod tests {
         assert_eq!(to_rgba(&img)[..4], [1, 2, 3, 255]);
         assert!(encode_jpeg(&img, 80).unwrap().starts_with(&[0xFF, 0xD8]));
         assert!(encode_png(&img).unwrap().starts_with(&[0x89, b'P', b'N', b'G']));
+    }
+
+    use super::fixtures::{decode, ramp, TestDir};
+
+    /// A slide whose pixels say where they are: red = Deep-Zoom level × 16 + plane, green and blue the
+    /// column and row in that level (mod 251).
+    struct Grid(SourceInfo);
+    impl Grid {
+        fn new(w: i64, h: i64) -> Grid {
+            Grid(SourceInfo::basic("grid", w, h))
+        }
+        fn at(level: u32, x: i64, y: i64, z: u32) -> image::Rgb<u8> {
+            image::Rgb([(level * 16 + z) as u8, (x % 251) as u8, (y % 251) as u8])
+        }
+        /// What `region` must give at exactly a level's own scale: `(x, y)` in that level's pixels.
+        fn expect(&self, level: u32, x: i64, y: i64, w: u32, h: u32, z: u32) -> RgbImage {
+            let (lw, lh, _) = dz_level_size(self.0.width, self.0.height, level);
+            RgbImage::from_fn(w, h, |i, j| {
+                let (px, py) = (x + i as i64, y + j as i64);
+                if px < 0 || py < 0 || px >= lw as i64 || py >= lh as i64 { image::Rgb([255, 255, 255]) } else { Grid::at(level, px, py, z) }
+            })
+        }
+    }
+    impl SlideSource for Grid {
+        fn info(&self) -> &SourceInfo {
+            &self.0
+        }
+        fn tile(&self, level: u32, x: u32, y: u32, z: u32) -> Result<RgbImage, String> {
+            let (_, _, _, _, tw, th) = dz_tile_rect(self.0.width, self.0.height, level, x, y)?;
+            Ok(RgbImage::from_fn(tw, th, |i, j| Grid::at(level, (x * 256 + i) as i64, (y * 256 + j) as i64, z)))
+        }
+    }
+
+    /// Regions stitched from tiles: every pixel in its place, across tile borders and past the edges.
+    #[test]
+    fn stitched_regions_are_exact() {
+        let g = Grid::new(1000, 600); // level 10 is full resolution
+        for (x, y, w, h) in [(0, 0, 1000, 600), (250, 250, 20, 20), (255, 511, 2, 2), (256, 0, 256, 256), (990, 590, 30, 30), (-10, -20, 50, 40), (-5, 100, 1010, 3), (1000, 0, 4, 4), (0, 600, 4, 4), (-4, 0, 4, 4), (0, -4, 4, 4)] {
+            assert!(g.region(x, y, w, h, w as u32, h as u32, 3).unwrap() == g.expect(10, x, y, w as u32, h as u32, 3), "{w} × {h} at {x}, {y}");
+        }
+        // 2 × and 4 × smaller come from the levels of that size
+        assert!(g.region(500, 500, 40, 20, 20, 10, 0).unwrap() == g.expect(9, 250, 250, 20, 10, 0));
+        assert!(g.region(-40, 560, 400, 80, 100, 20, 0).unwrap() == g.expect(8, -10, 140, 100, 20, 0));
+        // 3 ×, or uneven: the finer level, resized
+        for (w, h, ow, oh) in [(300, 300, 100, 100), (400, 200, 100, 100), (200, 400, 100, 100)] {
+            let r = g.region(0, 0, w, h, ow, oh, 0).unwrap();
+            assert_eq!((r.dimensions(), r.get_pixel(50, 50).0[0]), ((ow, oh), 9 * 16), "{w} × {h}");
+        }
+        let r = g.region(100, 100, 10, 10, 40, 40, 0).unwrap();
+        assert_eq!((r.dimensions(), r.get_pixel(0, 0).0), ((40, 40), [160, 100, 100]), "enlarged");
+        assert_eq!(g.region(0, 0, 10, 10, 10, 20, 0).unwrap().dimensions(), (10, 20));
+        assert_eq!(g.region(0, 0, 10, 10, 20, 10, 0).unwrap().dimensions(), (20, 10));
+        for (w, h, ow, oh) in [(0, 5, 5, 5), (5, 0, 5, 5), (-1, 5, 5, 5), (5, -1, 5, 5), (5, 5, 0, 5), (5, 5, 5, 0)] {
+            assert!(g.region(0, 0, w, h, ow, oh, 0).is_err(), "{w} × {h} → {ow} × {oh}");
+        }
+        assert_eq!(g.region(0, 0, 8192, 8193, 8192, 8193, 0).unwrap_err(), "region too large");
+        assert_eq!(MAX_STITCH_PIXELS, 67_108_864);
+        // a slide that is a whole number of tiles: there is no next tile at its edge
+        let g = Grid::new(512, 768);
+        assert!(g.region(0, 0, 512, 768, 512, 768, 0).unwrap() == g.expect(10, 0, 0, 512, 768, 0));
+    }
+
+    #[test]
+    fn overviews_fit() {
+        let o = Grid::new(1000, 600).overview(250, 2).unwrap();
+        assert_eq!((o.dimensions(), o.get_pixel(249, 149).0), ((250, 150), [8 * 16 + 2, 249, 149]));
+        assert_eq!(fit(1000, 500, 100), (100, 50));
+        assert_eq!(fit(500, 1000, 100), (50, 100));
+        assert_eq!(fit(300, 200, 1000), (300, 200), "never enlarged");
+        assert_eq!(fit(1000, 333, 100), (100, 33));
+        assert_eq!(fit(1000, 337, 100), (100, 34));
+        assert_eq!(fit(100_000, 10, 100), (100, 1), "at least a pixel");
+        assert_eq!(fit(10, 100_000, 100), (1, 100));
+    }
+
+    /// Tile rectangles on sizes that don't divide: 1001 × 499 is 501 × 250 at half size.
+    #[test]
+    fn uneven_tile_rects() {
+        assert_eq!(dz_tile_rect(1001, 499, 9, 0, 0).unwrap(), (0, 0, 512, 499, 256, 250), "never past the edge");
+        assert_eq!(dz_tile_rect(1001, 499, 9, 1, 0).unwrap(), (512, 0, 489, 499, 245, 250));
+        assert_eq!(dz_tile_rect(499, 1001, 9, 0, 1).unwrap(), (0, 512, 499, 489, 250, 245));
+        assert_eq!(dz_tile_rect(1001, 499, 0, 0, 0).unwrap(), (0, 0, 1001, 499, 1, 1));
+        assert_eq!(dz_tile_rect(1000, 600, 10, 1, 2).unwrap(), (256, 512, 256, 88, 256, 88));
+        for (level, x, y) in [(9, 2, 0), (9, 0, 1), (11, 0, 0), (10, 1 << 24, 0), (10, 0, 1 << 24)] {
+            assert!(dz_tile_rect(1001, 499, level, x, y).is_err(), "level {level}, {x}, {y}");
+        }
+        // a level of exactly 256 px has one tile
+        assert!(dz_tile_rect(512, 512, 8, 0, 0).is_ok() && dz_tile_rect(512, 512, 8, 1, 0).is_err() && dz_tile_rect(512, 512, 8, 0, 1).is_err());
+        assert_eq!((dz_max_level(500, 1000), dz_max_level(1, 1), dz_max_level(0, 0)), (10, 0, 0));
+        assert_eq!(dz_level_size(1001, 499, 8), (251, 125, 4.0));
+    }
+
+    #[test]
+    fn slider_labels() {
+        for (s, label) in [(-1.0, "0 s"), (0.126, "0.13 s"), (9.994, "9.99 s"), (10.04, "10 s"), (10.06, "10.1 s"), (59.94, "59.9 s"), (60.0, "1 min 0 s"), (3599.4, "59 min 59 s"), (3600.0, "1 h 00 min"), (3629.0, "1 h 00 min"), (3631.0, "1 h 01 min"), (90_000.0, "25 h 00 min")] {
+            assert_eq!(time_label(s), label);
+        }
+        let t = make_time_points(&[None, Some(1.0)]);
+        assert_eq!((t.len(), t[0].label.as_str(), t[1].seconds), (2, "T 1", Some(1.0)));
+        // within half a nanometre of the focus is the focus
+        let labels = |v: &[f64]| make_planes(&v.iter().map(|o| Some(*o)).collect::<Vec<_>>(), 0).0.iter().map(|p| p.label.clone()).collect::<Vec<_>>();
+        assert_eq!(labels(&[-10_000.0, -1250.0, 0.4, 20_000.0]), ["−10 µm", "−1.25 µm", "0 µm", "+20 µm"]);
+        let (p, pos) = make_planes(&[None, None], 7);
+        assert_eq!((p[0].index, p[1].index, pos), (1, 0, vec![1, 0]), "a nominal plane past the end is the last");
+        assert_eq!((T_STRIDE, split_z(65_535), split_z(65_536)), (65_536, (65_535, 0), (0, 1)));
+    }
+
+    /// Opening, reusing and closing slides by id.
+    #[test]
+    fn registry() {
+        let d = TestDir::new("registry");
+        let img = ramp(300, 200, 70);
+        for n in ["a.png", "b.png"] {
+            img.save(d.0.join(n)).unwrap();
+        }
+        let path = |n: &str| d.0.join(n).to_str().unwrap().to_string();
+        let r = SlideRegistry::default();
+        let a = r.open(&path("a.png"), 0).unwrap();
+        assert_eq!((a.path.as_str(), a.tile_size, a.max_level, a.source.width), (path("a.png").as_str(), 256, 9, 300));
+        assert_eq!(r.open(&path("a.png"), 0).unwrap().id, a.id, "already open");
+        let b = r.open(&path("b.png"), 0).unwrap();
+        assert_ne!(a.id, b.id);
+        let others = [1, 2].map(|series| r.open(&path("a.png"), series).unwrap().id);
+        assert!(others[0] != a.id && others[1] != a.id && others[0] != others[1], "other images of the same file");
+        assert!(r.get(a.id).unwrap().tile(9, 1, 0, 0).unwrap() == super::fixtures::window(&img, 256, 0, 44, 200));
+        assert_eq!(r.info(b.id).unwrap().path, path("b.png"));
+        assert!(r.close(a.id) && !r.close(a.id));
+        assert!(r.get(a.id).is_none() && r.info(a.id).is_none() && r.get(b.id).is_some());
+        let again = r.open(&path("a.png"), 0).unwrap();
+        assert!(again.id > b.id, "an id is never used twice");
+        assert!(r.open(&path("c.png"), 0).is_err());
+    }
+
+    #[test]
+    fn unsupported_files() {
+        assert!(is_supported("a/B.PNG") && !is_supported("a.png/notes.txt") && !is_supported(""));
+        assert_eq!(open_source("notes.txt", 0).err().unwrap(), "notes.txt: not a supported image format");
+        let ext = supported_extensions();
+        assert!(ext.windows(2).all(|w| w[0] < w[1]) && ext.contains(&".tif".to_string()), "sorted, each once: {ext:?}");
+        // both readers' reasons are given for a .tif neither can read
+        let d = TestDir::new("not-a-tiff");
+        let e = open_source(&d.file("x.tif", b"plain text"), 0).err().unwrap();
+        assert!(e.contains("; "), "{e}");
+    }
+
+    /// Encoded pictures decode to what went in.
+    #[test]
+    fn encoders_keep_the_picture() {
+        let img = ramp(64, 32, 90);
+        assert!(image::load_from_memory(&encode_png(&img).unwrap()).unwrap().to_rgb8() == img);
+        let (fine, coarse) = (encode_jpeg(&img, 95).unwrap(), encode_jpeg(&img, 20).unwrap());
+        assert!(super::fixtures::max_diff(&decode(&fine), &img) < 12 && coarse.len() < fine.len());
+        assert_eq!(to_rgba(&RgbImage::from_raw(2, 1, vec![1, 2, 3, 4, 5, 6]).unwrap()), [1, 2, 3, 255, 4, 5, 6, 255]);
     }
 }

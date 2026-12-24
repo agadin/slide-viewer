@@ -178,4 +178,95 @@ mod tests {
         assert_ne!(fnv64("a"), fnv64("b"));
         assert_eq!(file_key("/nonexistent/x"), file_key("/nonexistent/x"));
     }
+
+    use super::super::fixtures::TestDir;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    #[test]
+    fn lru_budget() {
+        let mut l: Lru<&str, u32> = Lru::new(100);
+        l.put("full", 1, 100);
+        assert_eq!((l.get(&"full"), l.len(), l.used()), (Some(1), 1, 100), "exactly the budget fits");
+        l.put("a", 2, 60);
+        assert_eq!((l.get(&"full"), l.len(), l.used()), (None, 1, 60));
+        l.put("b", 3, 40);
+        l.put("c", 4, 70); // a and b have to go
+        assert_eq!((l.get(&"a"), l.get(&"b"), l.get(&"c"), l.used()), (None, None, Some(4), 70));
+        l.put("c", 5, 10); // replaced by something smaller
+        assert_eq!((l.get(&"c"), l.len(), l.used()), (Some(5), 1, 10));
+    }
+
+    /// FNV-1a test vectors from its reference page (isthe.com/chongo/tech/comp/fnv).
+    #[test]
+    fn fnv_vectors() {
+        assert_eq!(fnv64("a"), 0xaf63dc4c8601ec8c);
+        assert_eq!(fnv64("foobar"), 0x85944171f73967e8);
+    }
+
+    /// The disk cache's key follows the file: another size, time or path is another picture.
+    #[test]
+    fn file_key_follows_the_file() {
+        let d = TestDir::new("cache-key");
+        let p = d.file("a.tif", b"12345");
+        let time = |s: u64| std::fs::File::options().write(true).open(&p).unwrap().set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(s)).unwrap();
+        time(1_700_000_000);
+        let first = file_key(&p);
+        assert_eq!(first, file_key(&p));
+        time(1_700_000_002);
+        assert_ne!(first, file_key(&p), "changed later");
+        d.file("a.tif", b"123456");
+        time(1_700_000_000);
+        assert_ne!(first, file_key(&p), "another size");
+        d.file("a.tif", b"54321");
+        time(1_700_000_000);
+        assert_eq!(first, file_key(&p));
+        let q = d.file("b.tif", b"12345");
+        std::fs::File::options().write(true).open(&q).unwrap().set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000)).unwrap();
+        assert_ne!(first, file_key(&q));
+        assert!(cache_dir("test-made").is_dir() && cache_dir("test-made").ends_with("test-made"));
+        let _ = std::fs::remove_dir(cache_dir("test-made"));
+    }
+
+    /// Counts what reaches the backend; each answer is a different picture.
+    struct Counting(SourceInfo, AtomicU32);
+    impl SlideSource for Counting {
+        fn info(&self) -> &SourceInfo {
+            &self.0
+        }
+        fn tile(&self, level: u32, x: u32, y: u32, z: u32) -> Result<RgbImage, String> {
+            let n = self.1.fetch_add(1, Ordering::SeqCst);
+            if level == 9 { Err(format!("call {n}")) } else { Ok(RgbImage::from_pixel(2, 1, image::Rgb([level as u8 * 16 + x as u8, y as u8, z as u8]))) }
+        }
+        fn associated(&self, name: &str) -> Result<RgbImage, String> {
+            Err(format!("asked for {name}"))
+        }
+        fn region(&self, x: i64, y: i64, w: i64, h: i64, out_w: u32, out_h: u32, z: u32) -> Result<RgbImage, String> {
+            Err(format!("region {x} {y} {w} {h} {out_w} {out_h} {z}"))
+        }
+        fn overview(&self, max_px: u32, z: u32) -> Result<RgbImage, String> {
+            Err(format!("overview {max_px} {z}"))
+        }
+    }
+
+    /// Every tile is read once, and no two places share an entry; everything else goes straight through.
+    #[test]
+    fn cached_tiles() {
+        let inner = Arc::new(Counting(SourceInfo::basic("counting", 7, 8), AtomicU32::new(0)));
+        let c = CachedSource::new(inner.clone());
+        for _ in 0..2 {
+            for (level, x, y, z) in [(1, 2, 3, 4), (2, 1, 3, 4), (1, 3, 2, 4), (1, 2, 4, 3)] {
+                assert_eq!(c.tile(level, x, y, z).unwrap().get_pixel(1, 0).0, [(level * 16 + x) as u8, y as u8, z as u8]);
+            }
+        }
+        assert_eq!(inner.1.load(Ordering::SeqCst), 4);
+        assert_eq!(c.tiles.lock().unwrap().used(), 4 * (6 + 64), "6 bytes of pixels and the entry itself");
+        // a failed read isn't remembered: the next try may work
+        assert_eq!(c.tile(9, 0, 0, 0).unwrap_err(), "call 4");
+        assert_eq!(c.tile(9, 0, 0, 0).unwrap_err(), "call 5");
+        assert_eq!(c.info().format, "counting");
+        assert_eq!(c.associated("macro").unwrap_err(), "asked for macro");
+        assert_eq!(c.region(1, 2, 3, 4, 5, 6, 7).unwrap_err(), "region 1 2 3 4 5 6 7");
+        assert_eq!(c.overview(8, 9).unwrap_err(), "overview 8 9");
+        assert_eq!(c.tiles.lock().unwrap().budget, 100_663_296, "96 MB per slide");
+    }
 }

@@ -173,4 +173,159 @@ mod tests {
         // 72 dpi is a screen default, not a calibration
         assert_eq!(mpp_from_resolution(Some(72.0), Some(2)), None);
     }
+
+    use super::super::fixtures::{decode, jpeg, long, max_diff, ndpi_dir, ramp, restart_jpeg, set, short, tiff, window, Dir, TestDir, V};
+
+    /// Focal planes at −600, 0 and +600 nm (in that order in the file), two levels each, and the macro
+    /// photo. The red of each picture is 20 + 80 × plane + 40 × level.
+    fn stack() -> Vec<Dir> {
+        let mut dirs = Vec::new();
+        for (z, red) in [(-600, 20u8), (0, 100), (600, 180)] {
+            dirs.push(ndpi_dir(&ramp(360, 600, red), 40.0, z, 15));
+            dirs.push(ndpi_dir(&ramp(90, 150, red + 40), 10.0, z, 0));
+        }
+        // the −600 plane says something else, to see which directory the numbers come from
+        set(&mut dirs[0], 282, V::Ratio(10_000, 1));
+        set(&mut dirs[0], 65422, V::SLong(7));
+        set(&mut dirs[0], 65423, V::SLong(8));
+        dirs.push(ndpi_dir(&ramp(64, 32, 240), -1.0, 0, 0));
+        dirs
+    }
+
+    fn open(d: &TestDir, dirs: &[Dir]) -> Result<NdpiSource, String> {
+        NdpiSource::open(&d.file("s.ndpi", &tiff(dirs)))
+    }
+
+    /// Size, scale and offsets decide where NDPA annotations land: all from the 0 µm plane.
+    #[test]
+    fn metadata_is_the_nominal_planes() {
+        let d = TestDir::new("ndpis-meta");
+        let s = open(&d, &stack()).unwrap();
+        let i = s.info();
+        assert_eq!((i.format.as_str(), i.vendor.as_deref(), i.width, i.height), ("ndpi", Some("hamamatsu"), 360, 600));
+        assert_eq!((i.mpp_x, i.mpp_y, i.calibrated), (0.25, 0.5, true), "40 000 and 20 000 px/cm");
+        assert_eq!((i.x_offset_nm, i.y_offset_nm), (1_500_000.0, -2_500_000.0));
+        assert_eq!(i.levels.iter().map(|l| (l.width, l.height, l.downsample)).collect::<Vec<_>>(), [(360, 600, 1.0), (90, 150, 4.0)]);
+        assert_eq!(i.z_planes.iter().map(|z| (z.index, z.offset_nm, z.label.as_str())).collect::<Vec<_>>(), [(1, Some(-600.0), "−0.6 µm"), (0, Some(0.0), "0 µm"), (2, Some(600.0), "+0.6 µm")]);
+        assert_eq!(i.associated, ["macro"]);
+
+        // no plane at 0: the lowest one is the default, with its own numbers
+        let mut two = stack();
+        two.drain(2..4);
+        let s = open(&d, &two).unwrap();
+        assert_eq!((s.info().mpp_x, s.info().x_offset_nm, s.info().y_offset_nm), (1.0, 7.0, 8.0));
+        assert_eq!(s.info().z_planes[0].index, 0);
+        assert!(s.region(0, 0, 64, 64, 64, 64, 0).unwrap().get_pixel(5, 5).0[0].abs_diff(20) < 5);
+
+        // no offset tag at all: that is the nominal plane
+        let mut one = vec![ndpi_dir(&ramp(48, 32, 10), 40.0, 0, 3)];
+        one[0].retain(|(t, _)| ![65422, 65423, 65424].contains(t));
+        let s = open(&d, &one).unwrap();
+        assert_eq!((s.info().x_offset_nm, s.info().y_offset_nm, s.info().z_planes.len()), (0.0, 0.0, 1));
+        assert!(s.info().associated.is_empty() && s.associated("macro").is_err());
+    }
+
+    /// One known direction gives the scale of both; none leaves the slide uncalibrated.
+    #[test]
+    fn partial_calibration() {
+        let d = TestDir::new("ndpis-mpp");
+        let mpp = |x: Option<u32>, y: Option<u32>, unit: Option<u16>| {
+            let mut dir = ndpi_dir(&ramp(48, 32, 10), 40.0, 0, 3);
+            dir.retain(|(t, _)| ![282, 283, 296].contains(t));
+            [(282, x), (283, y)].iter().for_each(|(t, v)| v.iter().for_each(|v| dir.push((*t, V::Ratio(*v, 1)))));
+            unit.iter().for_each(|u| dir.push((296, short(*u))));
+            let s = open(&d, &[dir]).unwrap();
+            (s.info.mpp_x, s.info.mpp_y, s.info.calibrated)
+        };
+        assert_eq!(mpp(Some(40_000), None, Some(3)), (0.25, 0.25, true));
+        assert_eq!(mpp(None, Some(20_000), Some(3)), (0.5, 0.5, true));
+        assert_eq!(mpp(None, None, Some(3)), (1.0, 1.0, false));
+        assert_eq!(mpp(Some(50_800), Some(25_400), None), (0.5, 1.0, true), "inches when no unit is given");
+        assert_eq!(mpp_from_resolution(Some(200.0), Some(3)), Some(50.0), "50 µm/px is the coarsest that counts");
+    }
+
+    /// The tile URL's z picks the plane, and tiles are the same pixels as the level they come from.
+    #[test]
+    fn tiles_of_each_plane() {
+        let d = TestDir::new("ndpis-tiles");
+        let s = open(&d, &stack()).unwrap();
+        let max = crate::source::dz_max_level(360, 600);
+        for (z, red) in [(0, 100u8), (1, 20), (2, 180)] {
+            let full = decode(&restart_jpeg(&ramp(360, 600, red), 15).0);
+            let small = decode(&jpeg(&ramp(90, 150, red + 40)));
+            assert!(s.tile(max, 1, 2, z).unwrap() == window(&full, 256, 512, 104, 88), "plane {z}, last tile");
+            assert!(s.tile(max, 0, 1, z).unwrap() == window(&full, 0, 256, 256, 256), "plane {z}");
+            assert!(s.tile(max - 2, 0, 0, z).unwrap() == small, "plane {z}, a quarter of the size");
+            assert!(s.region(8, 8, 40, 40, 40, 40, z).unwrap() == window(&full, 8, 8, 40, 40));
+        }
+        assert!(s.tile(max, 0, 0, 3).is_err() && s.region(0, 0, 9, 9, 9, 9, 3).is_err(), "there are three planes");
+        assert!(s.tile(max, 2, 0, 0).is_err() && s.tile(max + 1, 0, 0, 0).is_err());
+        // in between, a tile is an average of level 0's pixels (as OpenSlide's 2 × level)
+        let half = s.tile(max - 1, 0, 0, 0).unwrap();
+        assert_eq!(half.dimensions(), (180, 256));
+        let full = decode(&restart_jpeg(&ramp(360, 600, 100), 15).0);
+        let mean = image::imageops::thumbnail(&window(&full, 0, 0, 360, 512), 180, 256);
+        assert!(max_diff(&half, &mean) <= 1);
+    }
+
+    #[test]
+    fn macro_photo() {
+        let d = TestDir::new("ndpis-macro");
+        let photo = decode(&jpeg(&ramp(64, 32, 240)));
+        let s = open(&d, &stack()).unwrap();
+        assert!(s.associated("macro").unwrap() == photo);
+        assert!(s.associated("label").is_err());
+        for (tag, v) in [(279, None), (273, None), (279, Some(0)), (279, Some((64 << 20) + 1)), (279, Some(40))] {
+            let mut dirs = stack();
+            dirs[6].retain(|(t, _)| *t != tag);
+            v.iter().for_each(|v| dirs[6].push((tag, long(*v))));
+            let s = open(&d, &dirs).unwrap();
+            assert!(s.associated("macro").is_err(), "tag {tag} = {v:?}");
+        }
+    }
+
+    #[test]
+    fn unreadable_files_say_why() {
+        let d = TestDir::new("ndpis-bad");
+        let e = NdpiSource::open(d.0.join("none.ndpi").to_str().unwrap()).err().unwrap();
+        assert!(e.starts_with("NDPI: "), "{e}");
+        let e = open(&d, &[vec![(256, long(5))]]).err().unwrap();
+        assert!(e.contains("doesn't handle"), "{e}");
+    }
+
+    /// The same hand-built file through OpenSlide: same size, scale, offsets, planes and pixels, so
+    /// annotations made on the iPad and on a computer line up. (`OpenSlideSource` reads the planes other
+    /// than 0 µm with ndpi.rs.)
+    #[cfg(not(target_os = "ios"))]
+    #[test]
+    fn agrees_with_openslide() {
+        use super::super::fixtures::has_openslide;
+        if !has_openslide() {
+            eprintln!("skipping: OpenSlide isn't fetched");
+            return;
+        }
+        let d = TestDir::new("ndpis-openslide");
+        let mut dirs = stack();
+        dirs.rotate_left(2); // OpenSlide wants the 0 µm plane's directories first
+        let mine = open(&d, &dirs).unwrap();
+        let os = super::super::openslide::OpenSlideSource::open(d.0.join("s.ndpi").to_str().unwrap()).unwrap();
+        let (a, b) = (mine.info(), os.info());
+        assert_eq!((a.width, a.height, a.mpp_x, a.mpp_y, a.calibrated), (b.width, b.height, b.mpp_x, b.mpp_y, b.calibrated));
+        assert_eq!((a.x_offset_nm, a.y_offset_nm), (b.x_offset_nm, b.y_offset_nm));
+        assert_eq!((&a.z_planes, &a.associated, &a.vendor), (&b.z_planes, &b.associated, &b.vendor));
+        assert_eq!(b.format, "openslide");
+        let max = crate::source::dz_max_level(360, 600);
+        for z in 0..3 {
+            for (level, x, y) in [(max, 0, 0), (max, 1, 2), (max - 2, 0, 0)] {
+                let diff = max_diff(&mine.tile(level, x, y, z).unwrap(), &os.tile(level, x, y, z).unwrap());
+                assert!(diff <= 3, "plane {z}, level {level}, tile {x}, {y}: {diff}");
+            }
+        }
+        assert!(os.tile(max, 0, 0, 3).is_err());
+        assert!(max_diff(&mine.associated("macro").unwrap(), &os.associated("macro").unwrap()) <= 3);
+        // a file with one plane, whatever its name says
+        let one = d.file("one.ndpi", &tiff(&stack()[2..4]));
+        let os = super::super::openslide::OpenSlideSource::open(&one).unwrap();
+        assert_eq!(os.info().z_planes, [crate::source::single_plane()]);
+    }
 }

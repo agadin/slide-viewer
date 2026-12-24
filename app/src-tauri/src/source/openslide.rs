@@ -184,6 +184,9 @@ mod tests {
         assert_eq!(Crop::from_bounds(1000, 500, [Some(1.0), Some(2.0), None, Some(3.0)]), full);
         assert_eq!(Crop::from_bounds(1000, 500, [Some(2000.0), Some(0.0), Some(10.0), Some(10.0)]), full);
         assert_eq!(Crop::from_bounds(1000, 500, [Some(10.0), Some(20.0), Some(0.0), Some(10.0)]), full);
+        assert_eq!(Crop::from_bounds(1000, 500, [Some(10.0), Some(20.0), Some(10.0), Some(0.0)]), full);
+        assert_eq!(Crop::from_bounds(1000, 500, [Some(10.0), Some(600.0), Some(10.0), Some(10.0)]), full);
+        assert_eq!(Crop::from_bounds(1000, 500, [Some(10.0), Some(20.0), Some(1.0), Some(1.0)]), Crop { x: 10, y: 20, w: 1, h: 1 });
         // bounds running past level 0 are clamped
         assert_eq!(Crop::from_bounds(1000, 500, [Some(900.0), Some(-5.0), Some(500.0), Some(100.0)]), Crop { x: 900, y: 0, w: 100, h: 95 });
     }
@@ -248,5 +251,97 @@ mod tests {
         assert!(s.tile(max, cx, cy, 9).is_err());
         let low = s.tile(max - 6, 0, 0, 3).unwrap();
         assert!(low.width() > 0);
+    }
+
+    use super::super::fixtures::{decode, has_openslide, jpeg, long, max_diff, ndpi_dir, ramp, restart_jpeg, set, short, tiff, tiled_dir, window, TestDir, V};
+
+    fn no_openslide() -> bool {
+        let none = !has_openslide();
+        if none {
+            eprintln!("skipping: OpenSlide isn't fetched");
+        }
+        none
+    }
+
+    /// Regions at the scale of a level are that level's pixels, white outside the slide.
+    #[test]
+    fn regions_of_a_small_slide() {
+        if no_openslide() {
+            return;
+        }
+        let d = TestDir::new("os-regions");
+        let (full, small) = (ramp(360, 600, 60), ramp(90, 150, 160));
+        let file = d.file("a.ndpi", &tiff(&[ndpi_dir(&full, 40.0, 0, 15), ndpi_dir(&small, 10.0, 0, 0)]));
+        let s = OpenSlideSource::open(&file).unwrap();
+        let (full, small) = (decode(&restart_jpeg(&full, 15).0), decode(&jpeg(&small)));
+        assert_eq!((s.info.width, s.info.height, s.info.levels[0].downsample), (360, 600, 1.0));
+        for (x, y, w, h) in [(0, 0, 360, 600), (100, 250, 50, 20), (-10, -20, 40, 50), (350, 590, 20, 30)] {
+            let r = s.region(x, y, w, h, w as u32, h as u32, 0).unwrap();
+            assert!(max_diff(&r, &window(&full, x, y, w as u32, h as u32)) <= 3, "{w} × {h} at {x}, {y}");
+        }
+        assert!(max_diff(&s.region(120, 200, 120, 200, 30, 50, 0).unwrap(), &window(&small, 30, 50, 30, 50)) <= 3, "4 ×: the small level");
+        // the finer direction decides; and enlarging starts from full resolution
+        for (w, h, ow, oh) in [(80, 80, 20, 80), (80, 80, 80, 20), (20, 20, 80, 80)] {
+            let r = s.region(0, 0, w, h, ow, oh, 0).unwrap();
+            assert_eq!(r.dimensions(), (ow, oh));
+            assert!(r.get_pixel(ow / 2, oh / 2).0[0].abs_diff(60) < 5, "{w} × {h} → {ow} × {oh}");
+        }
+        for (w, h, ow, oh) in [(0, 5, 5, 5), (5, 0, 5, 5), (-1, 5, 5, 5), (5, -1, 5, 5), (5, 5, 0, 5), (5, 5, 5, 0)] {
+            assert!(s.region(0, 0, w, h, ow, oh, 0).is_err(), "{w} × {h} → {ow} × {oh}");
+        }
+        assert!(s.associated("macro").is_err());
+    }
+
+    /// The scale is the file's own; an implausible one (72 dpi) isn't a calibration.
+    #[test]
+    fn scale_from_the_file() {
+        if no_openslide() {
+            return;
+        }
+        let d = TestDir::new("os-scale");
+        let mpp = |x: Option<u32>, y: Option<u32>| {
+            let mut dir = ndpi_dir(&ramp(48, 32, 10), 40.0, 0, 3);
+            dir.retain(|(t, _)| ![282, 283].contains(t));
+            [(282, x), (283, y)].iter().for_each(|(t, v)| v.iter().for_each(|v| set(&mut dir, *t, V::Ratio(*v, 1))));
+            let i = OpenSlideSource::open(&d.file("m.ndpi", &tiff(&[dir]))).unwrap().info;
+            (i.mpp_x, i.mpp_y, i.calibrated)
+        };
+        assert_eq!(mpp(Some(40_000), Some(20_000)), (0.25, 0.5, true));
+        assert_eq!(mpp(None, None), (1.0, 1.0, false));
+        assert_eq!(mpp(Some(28), Some(28)), (1.0, 1.0, false), "357 µm/px");
+        assert_eq!(mpp(Some(200), Some(200)), (50.0, 50.0, true), "50 µm/px is the coarsest that counts");
+    }
+
+    /// Leica: level 0 is the whole glass (400 × 800 px here) and the scan (128 × 96 px, at 100, 300) a part of
+    /// it. The scan is what's shown, and the offsets keep annotations measured from the middle of the glass.
+    #[test]
+    fn a_scanned_area_on_the_glass() {
+        if no_openslide() {
+            return;
+        }
+        let d = TestDir::new("os-leica");
+        let xml = r#"<?xml version="1.0"?><scn xmlns="http://www.leica-microsystems.com/scn/2010/10/01"><collection name="c" sizeX="200000" sizeY="400000">
+<image name="macro"><creationDate>2020-01-01T00:00:00Z</creationDate><device model="Leica SCN400" version="1"/>
+<pixels sizeX="40" sizeY="80"><dimension sizeX="40" sizeY="80" r="0" ifd="0"/></pixels><view sizeX="200000" sizeY="400000" offsetX="0" offsetY="0" spacingZ="0"/>
+<scanSettings><objectiveSettings><objective>1</objective></objectiveSettings><illuminationSettings><numericalAperture>0.05</numericalAperture><illuminationSource>brightfield</illuminationSource></illuminationSettings></scanSettings></image>
+<image name="main"><creationDate>2020-01-01T00:00:00Z</creationDate><device model="Leica SCN400" version="1"/>
+<pixels sizeX="128" sizeY="96"><dimension sizeX="128" sizeY="96" r="0" ifd="1"/><dimension sizeX="32" sizeY="24" r="1" ifd="2"/></pixels><view sizeX="64000" sizeY="48000" offsetX="50000" offsetY="150000" spacingZ="0"/>
+<scanSettings><objectiveSettings><objective>20</objective></objectiveSettings><illuminationSettings><numericalAperture>0.4</numericalAperture><illuminationSource>brightfield</illuminationSource></illuminationSettings></scanSettings></image></collection></scn>"#;
+        let ((mut photo, _), (mut main, seen), (mut low, small)) = (tiled_dir(&ramp(40, 80, 200), 16), tiled_dir(&ramp(128, 96, 60), 32), tiled_dir(&ramp(32, 24, 120), 32));
+        photo.push((270, V::Ascii(xml.into())));
+        for (dir, res) in [(&mut photo, 2000), (&mut main, 20_000), (&mut low, 5000)] {
+            dir.extend([(258, V::Short(vec![8; 3])), (277, short(3)), (284, short(1)), (254, long(0)), (282, V::Ratio(res, 1)), (283, V::Ratio(res, 1)), (296, short(3))]);
+        }
+        let s = OpenSlideSource::open(&d.file("a.scn", &tiff(&[photo, main, low]))).unwrap();
+        let i = &s.info;
+        assert_eq!((i.vendor.as_deref(), i.width, i.height, i.mpp_x, i.mpp_y), (Some("leica"), 128, 96, 0.5, 0.5));
+        // the scan's middle is (164, 348), the glass's (200, 400): −36 and −52 px of 500 nm
+        assert_eq!((i.x_offset_nm, i.y_offset_nm), (-18_000.0, -26_000.0));
+        assert_eq!(i.levels.iter().map(|l| (l.width, l.height, l.downsample)).collect::<Vec<_>>(), [(128, 96, 1.0), (32, 24, 4.0)]);
+        assert_eq!(i.z_planes, [single_plane()]);
+        assert!(max_diff(&s.tile(7, 0, 0, 0).unwrap(), &seen) <= 3, "the scan, from its own corner");
+        assert!(max_diff(&s.region(10, 20, 30, 40, 30, 40, 0).unwrap(), &window(&seen, 10, 20, 30, 40)) <= 3);
+        assert!(max_diff(&s.tile(5, 0, 0, 0).unwrap(), &small) <= 3);
+        assert_eq!(s.associated("macro").unwrap().dimensions(), (40, 80));
     }
 }

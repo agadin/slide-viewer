@@ -59,6 +59,10 @@ fn read_at(f: &File, buf: &mut [u8], off: u64) -> Result<(), String> {
 }
 
 fn read_vec(f: &File, off: u64, len: usize) -> Result<Vec<u8>, String> {
+    // before allocating: a damaged length can ask for gigabytes, and a failed allocation ends the app
+    if off.saturating_add(len as u64) > f.metadata().map_err(|e| e.to_string())?.len() {
+        return Err("unexpected end of file".into());
+    }
     let mut v = vec![0u8; len];
     read_at(f, &mut v, off)?;
     Ok(v)
@@ -161,14 +165,17 @@ pub fn parse_jpeg_header(b: &[u8]) -> Result<JpegHeader, String> {
         }
         let m = b[i + 1];
         let len = u16::from_be_bytes([b[i + 2], b[i + 3]]) as usize;
-        if i + 2 + len > b.len() {
+        if len < 2 || i + 2 + len > b.len() {
             return Err("truncated JPEG header".into());
         }
         let seg = &b[i + 4..i + 2 + len];
         match m {
             0xC0 | 0xC1 => {
                 // P, Y, X, Nf, then (id, HV, Tq) × Nf
-                let nf = seg[5] as usize;
+                let nf = *seg.get(5).ok_or("bad JPEG frame header")? as usize;
+                if seg.len() < 6 + nf * 3 {
+                    return Err("bad JPEG frame header".into());
+                }
                 let (mut hmax, mut vmax) = (1u32, 1u32);
                 for c in 0..nf {
                     let hv = seg[6 + c * 3 + 1];
@@ -179,6 +186,7 @@ pub fn parse_jpeg_header(b: &[u8]) -> Result<JpegHeader, String> {
                 mcu = Some((8 * hmax, 8 * vmax));
             }
             0xC2 | 0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF => return Err("not a baseline JPEG".into()),
+            0xDD if seg.len() < 2 => return Err("bad JPEG restart interval".into()),
             0xDD => restart = u16::from_be_bytes([seg[0], seg[1]]) as u32,
             0xDA => {
                 let (sof_size_pos, (mcu_w, mcu_h)) = (sof.ok_or("JPEG without SOF")?, mcu.unwrap());
@@ -501,6 +509,329 @@ mod tests {
         let j = assemble_jpeg(&h, 16, 8, &[vec![1], vec![2], vec![3]]);
         assert_eq!(&j[3..7], &[0, 8, 0, 16]);
         assert_eq!(&j[7..], &[1, 0xFF, 0xD0, 2, 0xFF, 0xD1, 3, 0xFF, 0xD9]);
+    }
+
+    use super::super::fixtures::{decode, jpeg, long, max_diff, ndpi_dir, ramp, restart_jpeg, set, tiff, window, Dir, TestDir, V};
+
+    /// Two focal planes; level 0 is 360 × 600 in restart intervals of 120 × 8 px (three columns, and
+    /// three blocks of 32 rows), level 1 is 90 × 150 as a plain JPEG. The red of each picture is
+    /// 20 + 80 × plane + 40 × level, plane 0 being the lower one.
+    fn two_planes() -> Vec<Dir> {
+        let level = |z: i32, red: u8| [ndpi_dir(&ramp(360, 600, red), 40.0, z, 15), ndpi_dir(&ramp(90, 150, red + 40), 10.0, z, 0)];
+        [level(600, 100), level(-600, 20)].concat()
+    }
+
+    fn open(d: &TestDir, dirs: &[Dir], w: i64, h: i64) -> Option<NdpiZStack> {
+        NdpiZStack::open(&d.file("t.ndpi", &tiff(dirs)), w, h).unwrap()
+    }
+
+    /// Full resolution, across the borders of intervals, blocks and the slide: the same pixels as
+    /// decoding the whole JPEG at once, and white outside the slide.
+    #[test]
+    fn full_resolution_reads_are_exact() {
+        let d = TestDir::new("ndpi-exact");
+        // 357 × 597: the last interval column and the last row are cut by the edge
+        let img = ramp(357, 597, 60);
+        let whole = decode(&restart_jpeg(&img, 15).0);
+        assert!(max_diff(&whole, &img) <= 4, "the test file itself");
+        let z = open(&d, &[ndpi_dir(&img, 40.0, 0, 15)], 0, 0).unwrap();
+        assert_eq!(z.size(), (357, 597));
+        for (x, y, w, h) in [(0, 0, 357, 597), (100, 250, 50, 20), (119, 255, 2, 2), (120, 256, 1, 1), (239, 511, 118, 86), (-10, -20, 40, 50), (350, 590, 20, 30), (-5, 250, 367, 10), (400, 10, 8, 8), (10, 597, 8, 8), (-8, 0, 8, 8)] {
+            let r = z.region(0, x, y, w, h, w as u32, h as u32).unwrap();
+            assert!(r == window(&whole, x, y, w as u32, h as u32), "{w} × {h} at {x}, {y}");
+        }
+        for (w, h, ow, oh) in [(0, 5, 5, 5), (5, 0, 5, 5), (-1, 5, 5, 5), (5, 5, 0, 5), (5, 5, 5, 0)] {
+            assert!(z.region(0, 0, 0, w, h, ow, oh).is_err(), "{w} × {h} → {ow} × {oh}");
+        }
+        assert!(z.region(1, 0, 0, 8, 8, 8, 8).is_err(), "there is one plane");
+    }
+
+    /// Each focal plane shows its own picture, and zooming out by 4 switches to the smaller level.
+    #[test]
+    fn planes_and_levels() {
+        let d = TestDir::new("ndpi-planes");
+        let z = open(&d, &two_planes(), 360, 600).unwrap();
+        assert_eq!(z.offsets_nm(), [-600.0, 600.0], "bottom to top, whatever the order in the file");
+        assert_eq!(z.level_sizes(1), [(360, 600), (90, 150)]);
+        assert_eq!(z.level_sizes(2), []);
+        for (plane, red) in [(0, 20u8), (1, 100)] {
+            let full = decode(&restart_jpeg(&ramp(360, 600, red), 15).0);
+            let small = decode(&jpeg(&ramp(90, 150, red + 40)));
+            assert!(z.region(plane, 200, 300, 64, 64, 64, 64).unwrap() == window(&full, 200, 300, 64, 64));
+            assert!(z.region(plane, 120, 200, 120, 200, 30, 50).unwrap() == window(&small, 30, 50, 30, 50), "4 ×: the small level as it is");
+            assert!(z.region(plane, -40, 560, 80, 80, 20, 20).unwrap() == window(&small, -10, 140, 20, 20), "4 × at the corner");
+            // 2 ×: too coarse in the small level, so level 0 is shrunk
+            let half = z.region(plane, 120, 200, 120, 200, 60, 100).unwrap();
+            for (i, j) in [(0, 0), (59, 99), (20, 70)] {
+                let p = half.get_pixel(i, j).0;
+                let want = [red as f64, (120.0 + i as f64 * 2.0 + 0.5) * 255.0 / 360.0, (200.0 + j as f64 * 2.0 + 0.5) * 255.0 / 600.0];
+                assert!((0..3).all(|c| (p[c] as f64 - want[c]).abs() < 5.0), "{p:?} at {i}, {j}, expected {want:?}");
+            }
+            // the two directions differ: the finer one decides
+            let p = z.region(plane, 0, 0, 80, 80, 20, 40).unwrap();
+            assert!(p.get_pixel(3, 3).0[0].abs_diff(red) < 5);
+            let p = z.region(plane, 0, 0, 80, 80, 40, 20).unwrap();
+            assert!(p.get_pixel(3, 3).0[0].abs_diff(red) < 5);
+        }
+        // enlarged: still level 0
+        assert_eq!(z.region(0, 0, 0, 10, 10, 40, 40).unwrap().dimensions(), (40, 40));
+        // a slide-sized read is refused before it is tried
+        assert!(z.region(0, 0, 0, 8192, 8193, 8192, 8193).is_err());
+        // and the rectangle is widened to whole small-level pixels: 2…6 touches two of them
+        let p = z.region(0, 354, 0, 8, 8, 2, 2).unwrap();
+        let small = decode(&jpeg(&ramp(90, 150, 60)));
+        let want = image::imageops::resize(&window(&small, 88, 0, 3, 2), 2, 2, FilterType::Triangle);
+        assert_eq!(p, want);
+    }
+
+    /// Which files are a focal stack this reader serves; the rest stay with OpenSlide's single plane.
+    #[test]
+    fn layouts_that_are_left_to_openslide() {
+        let d = TestDir::new("ndpi-layouts");
+        let a = ndpi_dir(&ramp(48, 32, 10), 40.0, 0, 3);
+        let b = ndpi_dir(&ramp(48, 32, 90), 40.0, 500, 3);
+        assert!(open(&d, &[a.clone(), b.clone()], 48, 32).is_some());
+        assert!(open(&d, &[a.clone(), b.clone()], 48, 33).is_none(), "another height than OpenSlide's");
+        assert!(open(&d, &[a.clone(), b.clone()], 47, 32).is_none(), "another width than OpenSlide's");
+        assert!(open(&d, std::slice::from_ref(&a), 48, 32).is_none(), "one plane: nothing to add");
+        assert_eq!(open(&d, std::slice::from_ref(&a), 0, 0).unwrap().offsets_nm(), [0.0], "one plane is enough without OpenSlide");
+        assert!(open(&d, &[vec![(256, long(5))]], 0, 0).is_none(), "no Hamamatsu tags");
+
+        // the macro photo (lens −1), the scan map (−2) and an unset lens are not focal planes
+        for lens in [-1.0, -2.0, 0.0] {
+            let photo = ndpi_dir(&ramp(48, 32, 90), lens, 500, 3);
+            assert_eq!(open(&d, &[a.clone(), photo], 0, 0).unwrap().offsets_nm(), [0.0]);
+        }
+        // tag 65432 marks offsets beyond 4 GB
+        let mut high = b.clone();
+        set(&mut high, 65432, long(1));
+        assert_eq!(open(&d, &[a.clone(), high], 0, 0).unwrap().offsets_nm(), [0.0]);
+        // a directory without a picture is skipped
+        for tag in [256, 257, 273, 279] {
+            let mut bare = b.clone();
+            bare.retain(|(t, _)| *t != tag);
+            assert_eq!(open(&d, &[a.clone(), bare], 0, 0).unwrap().offsets_nm(), [0.0], "without tag {tag}");
+        }
+
+        // a restart table that doesn't fit the picture
+        let (data, starts) = restart_jpeg(&ramp(48, 32, 10), 3);
+        let mut short_list = a.clone();
+        set(&mut short_list, 65426, V::Long(starts[..7].to_vec()));
+        assert!(open(&d, &[short_list], 0, 0).is_none());
+        let dri = data.windows(4).position(|w| w == [0xFF, 0xDD, 0, 4]).unwrap();
+        for n in [0u8, 4] {
+            let mut j = data.clone();
+            j[dri + 5] = n;
+            let mut dir = a.clone();
+            set(&mut dir, 273, V::Data(vec![j]));
+            assert!(open(&d, &[dir], 0, 0).is_none(), "restart interval {n} in rows of 6");
+        }
+
+        // full resolution in one piece is only for small slides (64 Mpx)
+        let plain = |w: u32, h: u32| {
+            let mut dir = ndpi_dir(&ramp(48, 32, 10), 40.0, 0, 0);
+            set(&mut dir, 256, long(w));
+            set(&mut dir, 257, long(h));
+            open(&d, &[dir], 0, 0)
+        };
+        assert!(plain(8192, 8192).is_some());
+        assert!(plain(8192, 8193).is_none());
+    }
+
+    /// Over 4 GB the offsets in the file no longer fit, so the planes would be read from the wrong places.
+    #[cfg(unix)] // a file with a hole takes no disk space there
+    #[test]
+    fn files_over_4_gb_are_left_alone() {
+        let d = TestDir::new("ndpi-4gb");
+        let p = d.file("big.ndpi", &tiff(&[ndpi_dir(&ramp(48, 32, 10), 40.0, 0, 3)]));
+        for (len, opens) in [(u32::MAX as u64, true), (1 << 32, false), (5 << 30, false)] {
+            std::fs::OpenOptions::new().write(true).open(&p).unwrap().set_len(len).unwrap();
+            assert_eq!(NdpiZStack::open(&p, 0, 0).unwrap().is_some(), opens, "{len} bytes");
+        }
+    }
+
+    /// `set_area_average`: OpenSlide's in-between levels (2 ×, 4 ×, 8 ×) are averages of whole squares.
+    #[test]
+    fn area_average_levels() {
+        let d = TestDir::new("ndpi-average");
+        let open_plain = |w: u32, h: u32| {
+            // fine stripes, which an average and a Triangle resize treat differently
+            let img = RgbImage::from_fn(w, h, |x, y| image::Rgb([if x % 4 == 0 { 250 } else { 10 }, if y % 4 == 1 { 240 } else { 20 }, 80]));
+            let mut z = open(&d, &[ndpi_dir(&img, 40.0, 0, 0)], 0, 0).unwrap();
+            let plain = |z: &NdpiZStack, k: i64| z.region(0, 0, 0, 64, 64, 64 / k as u32, 64 / k as u32).unwrap();
+            let before: Vec<_> = [2, 4, 8, 16].map(|k| plain(&z, k)).into();
+            z.set_area_average(true);
+            let after: Vec<_> = [2, 4, 8, 16].map(|k| plain(&z, k)).into();
+            (decode(&jpeg(&img)), before, after)
+        };
+        let mean = |img: &RgbImage, k: u32| {
+            RgbImage::from_fn(img.width() / k, img.height() / k, |x, y| {
+                image::Rgb([0, 1, 2].map(|c| ((0..k * k).map(|i| img.get_pixel(x * k + i % k, y * k + i / k).0[c] as u32).sum::<u32>() as f64 / (k * k) as f64).round() as u8))
+            })
+        };
+        let (whole, before, after) = open_plain(64, 64);
+        for (i, k) in [2, 4, 8].into_iter().enumerate() {
+            assert!(max_diff(&after[i], &mean(&whole, k)) <= 1, "{k} ×");
+            assert_ne!(after[i], before[i], "{k} × without it");
+        }
+        // 16 ×: averaged to 8 × (the most libjpeg does), then resized
+        assert_eq!(after[3], image::imageops::resize(&after[2], 4, 4, FilterType::Triangle));
+        // a size that doesn't divide has no such level
+        for (w, h) in [(65, 64), (64, 65)] {
+            let (_, before, after) = open_plain(w, h);
+            assert_eq!(before, after, "{w} × {h}");
+        }
+        // 68 divides by 4, not by 8
+        let (whole, _, after) = open_plain(68, 68);
+        let quarter = mean(&whole, 4);
+        assert!(max_diff(&after[1], &window(&quarter, 0, 0, 16, 16)) <= 1);
+        let want = image::imageops::resize(&window(&quarter, 0, 0, 16, 16), 8, 8, FilterType::Triangle);
+        assert!(max_diff(&after[2], &want) <= 1, "8 × comes from the 4 × level");
+    }
+
+    /// A block read once is kept: the same place again doesn't go back to the file.
+    #[test]
+    fn blocks_are_cached() {
+        let d = TestDir::new("ndpi-cache");
+        let z = open(&d, &[ndpi_dir(&ramp(48, 32, 10), 40.0, 0, 3)], 0, 0).unwrap();
+        let first = z.region(0, 0, 0, 20, 20, 20, 20).unwrap();
+        std::fs::OpenOptions::new().write(true).open(d.0.join("t.ndpi")).unwrap().set_len(0).unwrap();
+        assert_eq!(z.region(0, 0, 0, 20, 20, 20, 20).unwrap(), first);
+        assert!(z.region(0, 24, 0, 20, 20, 20, 20).is_err(), "the other column was never read");
+    }
+
+    /// A strip that isn't the size the directory says is fitted to it, so levels stay aligned.
+    #[test]
+    fn a_small_level_of_another_size_is_stretched() {
+        let d = TestDir::new("ndpi-stretch");
+        let mut dir = ndpi_dir(&ramp(40, 20, 10), 40.0, 0, 0);
+        set(&mut dir, 256, long(80));
+        set(&mut dir, 257, long(40));
+        let z = open(&d, &[dir], 0, 0).unwrap();
+        let r = z.region(0, 0, 0, 80, 40, 80, 40).unwrap();
+        assert!(r.get_pixel(79, 39).0[1] > 240 && r.get_pixel(40, 20).0[1].abs_diff(127) < 8, "{:?}", r.get_pixel(40, 20));
+    }
+
+    /// Restart offsets that go backwards, or past the end of the strip, are an error, not garbage.
+    #[test]
+    fn bad_restart_offsets() {
+        let d = TestDir::new("ndpi-starts");
+        let img = ramp(48, 32, 10);
+        let (data, good) = restart_jpeg(&img, 3);
+        let read = |starts: Vec<u32>| {
+            let mut dir = ndpi_dir(&img, 40.0, 0, 3);
+            set(&mut dir, 65426, V::Long(starts));
+            open(&d, &[dir], 0, 0).unwrap().region(0, 0, 0, 48, 32, 48, 32)
+        };
+        assert!(read(good.clone()).is_ok());
+        for (i, v) in [(3, good[2]), (3, good[2] - 1), (7, data.len() as u32), (7, data.len() as u32 + 1), (4, data.len() as u32 + 1)] {
+            let mut s = good.clone();
+            s[i] = v;
+            assert_eq!(read(s).unwrap_err(), "bad NDPI restart offsets", "start {i} = {v}");
+        }
+    }
+
+    /// JPEG headers, byte by byte.
+    #[test]
+    fn jpeg_headers() {
+        let sof = |marker: u8, sampling: [u8; 3]| {
+            let mut v = vec![0xFF, marker, 0, 17, 8, 0, 100, 0, 200, 3];
+            (0..3).for_each(|i| v.extend_from_slice(&[i as u8 + 1, sampling[i], 0]));
+            v
+        };
+        let sos: &[u8] = &[0xFF, 0xDA, 0, 12, 3, 1, 0, 2, 0, 3, 0, 0, 63, 0];
+        let soi: &[u8] = &[0xFF, 0xD8];
+        // 4:2:0, 4:2:2 and 4:4:4: MCUs of 16 × 16, 16 × 8 and 8 × 8 px; also 8 × 16
+        for (sampling, mcu) in [([0x22, 0x11, 0x11], (16, 16)), ([0x21, 0x11, 0x11], (16, 8)), ([0x11, 0x11, 0x11], (8, 8)), ([0x11, 0x12, 0x11], (8, 16))] {
+            let file = [soi, &[0xFF, 0xE0, 0, 4, 9, 9], &sof(0xC0, sampling), &[0xFF, 0xDD, 0, 4, 1, 2], sos, &[7, 7, 7]].concat();
+            let h = parse_jpeg_header(&file).unwrap();
+            assert_eq!((h.mcu_w, h.mcu_h, h.restart), (mcu.0, mcu.1, 258));
+            assert_eq!(h.bytes, file[..file.len() - 3], "up to the end of the scan header");
+            assert_eq!(h.bytes[h.sof_size_pos..h.sof_size_pos + 4], [0, 100, 0, 200]);
+            assert_eq!(parse_jpeg_header(&h.bytes).unwrap().bytes, h.bytes, "nothing after the scan header");
+            for n in 0..h.bytes.len() {
+                assert!(parse_jpeg_header(&file[..n]).is_err(), "cut after {n} bytes");
+            }
+        }
+        assert_eq!(parse_jpeg_header(&[soi, &sof(0xC1, [0x11; 3]), sos].concat()).unwrap().restart, 0);
+        // progressive, lossless and arithmetic-coded pictures can't be cut up
+        for m in [0xC2, 0xC3, 0xC5, 0xC7, 0xC9, 0xCB, 0xCD, 0xCF] {
+            assert_eq!(parse_jpeg_header(&[soi, &sof(m, [0x11; 3]), sos].concat()).unwrap_err(), "not a baseline JPEG");
+        }
+        assert!(parse_jpeg_header(&[soi, sos].concat()).is_err(), "no size");
+        assert!(parse_jpeg_header(&[soi, &[0, 0], sos].concat()).is_err(), "no marker");
+        // segments shorter than what they must hold
+        for bad in [&[0xFF, 0xC0, 0, 5, 8, 0, 1][..], &[0xFF, 0xC0, 0, 8, 8, 0, 1, 0, 1, 3], &[0xFF, 0xDD, 0, 2], &[0xFF, 0xDD, 0, 3, 1], &[0xFF, 0xE0, 0, 0], &[0xFF, 0xE0, 0, 1]] {
+            assert!(parse_jpeg_header(&[soi, bad, sos].concat()).is_err(), "{bad:?}");
+        }
+        // three components announced, with room for one or two and a bit
+        for n in 6..15u8 {
+            let bad = [&[0xFF, 0xC0, 0, n + 2, 8, 0, 1, 0, 1, 3][..], &vec![0x11; n as usize - 6]].concat();
+            assert_eq!(parse_jpeg_header(&[soi, &bad, sos].concat()).unwrap_err(), "bad JPEG frame header", "{n} bytes");
+        }
+    }
+
+    #[test]
+    fn markers_at_the_end_of_an_interval() {
+        assert!(strip_marker(vec![0xFF, 0xD0]).is_empty());
+        assert_eq!(strip_marker(vec![5, 0xFF, 0xD7]), [5]);
+        assert_eq!(strip_marker(vec![5, 0xFF, 0xD8]), [5, 0xFF, 0xD8]);
+        assert_eq!(strip_marker(vec![5, 0xFE, 0xD0]), [5, 0xFE, 0xD0], "data, not a marker");
+        assert_eq!(strip_marker(vec![0xD0]), [0xD0]);
+        // the markers count 0…7 and start again
+        let h = JpegHeader { bytes: vec![0xFF, 0xD8, 0, 0, 0, 0], sof_size_pos: 2, mcu_w: 8, mcu_h: 8, restart: 1 };
+        let j = assemble_jpeg(&h, 300, 700, &vec![vec![]; 10]);
+        assert_eq!(j[2..6], [2, 188, 1, 44], "700 high, 300 wide, big-endian");
+        assert_eq!(j[6..].chunks(2).map(|c| c[1]).collect::<Vec<_>>(), [0xD0, 0xD1, 0xD2, 0xD3, 0xD4, 0xD5, 0xD6, 0xD7, 0xD0, 0xD9]);
+    }
+
+    /// An offset near the top of the range must not wrap round and pass the length check.
+    #[test]
+    fn a_length_past_the_end_is_an_error() {
+        let p = std::env::temp_dir().join(format!("sv-ndpi-len-{}", std::process::id()));
+        std::fs::write(&p, [7u8; 10]).unwrap();
+        let f = File::open(&p).unwrap();
+        assert_eq!(read_vec(&f, 6, 4).unwrap(), [7; 4]);
+        assert!(read_vec(&f, 7, 4).is_err());
+        // refused by the length check itself, before allocating (the read would fail too, but later)
+        assert_eq!(read_vec(&f, u64::MAX - 1, 4).unwrap_err(), "unexpected end of file");
+        let _ = std::fs::remove_file(&p);
+    }
+
+    /// Files cut short, and every byte outside the pixels set to 0 and 255: an error or a picture, never a
+    /// crash (the released app stops on a panic).
+    #[test]
+    fn damaged_files_never_crash() {
+        let d = TestDir::new("ndpi-damaged");
+        let level = |z, name| [ndpi_dir(&ramp(48, 32, name), 40.0, z, 3), ndpi_dir(&ramp(24, 16, name), 20.0, z, 0)];
+        let good = tiff(&[level(0, 10), level(500, 90)].concat());
+        let read = |bytes: &[u8]| {
+            let p = d.file("d.ndpi", bytes);
+            if let Ok(Some(z)) = NdpiZStack::open(&p, 0, 0) {
+                let _ = z.region(0, 0, 0, 48, 32, 48, 32);
+                let _ = z.region(0, 0, 0, 48, 32, 24, 16);
+            }
+        };
+        for n in (0..good.len()).step_by(37) {
+            read(&good[..n]);
+        }
+        // the start of the file, the size and scan segments of the first level's JPEG, and the first two
+        // directories with the level between them
+        let at = |i: usize, w: &[u8]| i + good[i..].windows(w.len()).position(|x| x == w).unwrap();
+        let first = at(0, &[0xFF, 0xD8, 0xFF]);
+        let second = at(first + 2, &[0xFF, 0xD8, 0xFF]);
+        let (sof, dri) = (at(first, &[0xFF, 0xC0]), at(first, &[0xFF, 0xDD, 0, 4]));
+        let directory = first + restart_jpeg(&ramp(48, 32, 10), 3).0.len();
+        for i in (0..8).chain(sof..sof + 19).chain(dri..dri + 20).chain(directory..second) {
+            for v in [0, 255] {
+                let mut bad = good.clone();
+                bad[i] = v;
+                read(&bad);
+            }
+        }
+        let mut other = good.clone();
+        other[2] = 43;
+        assert!(NdpiZStack::open(&d.file("b.ndpi", &other), 0, 0).is_err(), "BigTIFF");
     }
 
     /// A real NDPI z-stack (VMS469: 9 planes, -0.8…+0.8 µm), read-only. The 0 µm plane read
