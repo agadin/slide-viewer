@@ -117,8 +117,10 @@ Needs a decision:
 
 Not tested:
 
-- [ ] O5. The React wiring: the autosave timer and loading on open (`useAnnotationFile`), and the start check for
-  old annotations (`useAnnotationRetention`). It needs a way to render components in the tests.
+- [x] O5. The React wiring: `render.ts` runs hooks and components on a fake clock, and `react-wiring.test.ts` covers
+  `useAnnotationFile`, `useAnnotationRetention`, `CopiesDialog` and `ExpiryDialog`. Mutation score of the two hooks:
+  76% and 98%; the rest change nothing the app does. Not covered: the native menu event, and that `App.tsx`
+  mounts them.
 - [x] O6. The new Rust tests on Windows: CI ran them (#18), all pass.
 - [ ] O7. The slide format readers (`app/src-tauri/src/source/`) and the other TypeScript modules: no mutation
   test yet.
