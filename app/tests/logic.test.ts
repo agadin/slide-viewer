@@ -5,6 +5,7 @@ import "./xml-parser";
 import { run } from "./harness";
 import "./foundation.test";
 import "./annotations.test";
+import "./annotation-model.test";
 import "./filters.test";
 import "./browser.test";
 import "./viewer.test";
