@@ -8,7 +8,7 @@ import { A, ann, appDataOf, gate, inFile, ndpa, pin, primaryOf, shown, withHost,
 import { inWebApp, pin as webPin } from "./retention.test";
 import { useAnnotationFile } from "../src/lib/autosave";
 import { useAnnotationRetention, useExpiry, DAY_MS } from "../src/lib/retention";
-import { setDescription } from "../src/lib/annotations";
+import { setDescription, useAnnUi } from "../src/lib/annotations";
 import { answerCopies, askWhichCopy, type CopiesQuestion } from "../src/lib/copies";
 import { fireMenu } from "../src/lib/menu";
 import { platform } from "../src/lib/backend";
@@ -56,12 +56,21 @@ test("wiring: opening a slide shows its annotations, also after switching, closi
     await page.do(() => open(B));
     eq([shown(), ann().description, ann().filePath], [["on B"], "", primaryOf(B)], "B with its own");
     await page.do(() => st().closeSlide());
-    eq([shown(), ann().filePath], [[], null], "closed: nothing");
+    eq([shown(), ann().filePath, ann().saveError, useAnnUi.getState().loadError], [[], null, null, null], "closed: nothing, and no complaint about a file");
     await page.do(() => open(A));
     eq(shown(), ["on A"], "opened again after closing");
     h.files.set(primaryOf(A), ndpa(["on A", "added elsewhere"]));
     await page.do(() => open(A));
     eq(shown(), ["on A", "added elsewhere"], "opening the slide that is already open reads its file again");
+    h.files.set(primaryOf(A), ndpa(["replaced"]));
+    // the same, when openSlide is done before React looks: then only openNonce says "opened again"
+    await page.do(() =>
+      useStore.setState((s) => ({
+        slide: { ...s.slide, openNonce: s.slide.openNonce + 1 },
+        annotations: { ...s.annotations, items: [], description: "", doc: null, filePath: null },
+      })),
+    );
+    eq(shown(), ["replaced"], "also when it opens in no time");
     await page.tick(60_000);
     eq(h.writes, [], "looking at slides writes nothing");
   });
@@ -312,6 +321,7 @@ test("wiring: autosaves, returning to the tab and every half hour count as visit
       await page.tick(2 * MIN);
       await page.do(() => st().setUi({ sidebarOpen: false }));
       await page.do(() => st().setAnnotations({ save: "dirty" }));
+      await page.do(() => st().setAnnotations({ description: "typing" }));
       eq(await visit(), 1, "other changes, or an edit that isn't saved yet, are none");
       await page.setVisible(false);
       eq(await visit(), 1, "nor is leaving the tab");
