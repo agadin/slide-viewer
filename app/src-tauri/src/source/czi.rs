@@ -23,6 +23,7 @@ use std::sync::OnceLock;
 use image::{imageops::FilterType, RgbImage};
 use libloading::Library;
 
+use super::bif::parse_xml;
 use super::cache::{cache_dir, file_key};
 use super::{dz_tile_rect, fit, make_planes, LevelInfo, SlideSource, SourceInfo, MAX_STITCH_PIXELS};
 
@@ -127,6 +128,13 @@ struct ScalingInfo {
 
 #[repr(C, packed(4))]
 #[derive(Clone, Copy)]
+struct MetadataXml {
+    data: *mut c_void,
+    size: u64,
+}
+
+#[repr(C, packed(4))]
+#[derive(Clone, Copy)]
 struct AttachmentInfo {
     guid: [u8; 16],
     content_file_type: [u8; 9],
@@ -181,6 +189,7 @@ struct Api {
     bitmap_unlock: unsafe extern "C" fn(Handle) -> Err,
     release_bitmap: unsafe extern "C" fn(Handle) -> Err,
     metadata_doc_info: unsafe extern "C" fn(Handle, *mut Handle) -> Err,
+    metadata_xml: unsafe extern "C" fn(Handle, *mut MetadataXml) -> Err,
     release_metadata: unsafe extern "C" fn(Handle) -> Err,
     doc_scaling: unsafe extern "C" fn(Handle, *mut ScalingInfo) -> Err,
     doc_display_settings: unsafe extern "C" fn(Handle, *mut Handle) -> Err,
@@ -261,6 +270,7 @@ unsafe fn load_api(lib: Library) -> Result<Api, String> {
         bitmap_unlock: sym!("libCZI_BitmapUnlock"),
         release_bitmap: sym!("libCZI_ReleaseBitmap"),
         metadata_doc_info: sym!("libCZI_MetadataSegmentGetCziDocumentInfo"),
+        metadata_xml: sym!("libCZI_MetadataSegmentGetMetadataAsXml"),
         release_metadata: sym!("libCZI_ReleaseMetadataSegment"),
         doc_scaling: sym!("libCZI_CziDocumentInfoGetScalingInfo"),
         doc_display_settings: sym!("libCZI_CziDocumentInfoGetDisplaySettings"),
@@ -448,6 +458,15 @@ pub fn associated_name(czi_name: &str) -> Option<&'static str> {
     }
 }
 
+/// How many channels the metadata has display settings for
+/// (`ImageDocument/Metadata/DisplaySetting/Channels/Channel`).
+fn display_channels(xml: &str) -> usize {
+    let els = parse_xml(xml);
+    let child = |parent: Option<usize>, name: &str| (0..els.len()).find(|&i| els[i].parent == parent && els[i].name == name);
+    let Some(channels) = ["ImageDocument", "Metadata", "DisplaySetting", "Channels"].iter().try_fold(None, |at, name| child(at, name).map(Some)) else { return 0 };
+    els.iter().filter(|e| e.parent == channels && e.name == "Channel").count()
+}
+
 /// Z offsets (nm) for `n` planes `step_m` metres apart, centred on the middle plane.
 pub fn z_offsets(n: usize, step_m: f64) -> Vec<Option<f64>> {
     let mid = (n as f64 - 1.0) / 2.0;
@@ -514,12 +533,21 @@ impl CziSource {
         let mut mh: Handle = 0;
         if unsafe { (a.reader_metadata)(reader.h, &mut mh) } == 0 {
             let meta = Owned { h: mh, release: a.release_metadata };
+            // libCZI dereferences a null pointer when asked for the display settings of a channel
+            // that has none, so only ask for those the metadata lists
+            let mut mx = MetadataXml { data: std::ptr::null_mut(), size: 0 };
+            let mut with_display = 0;
+            if !brightfield && unsafe { (a.metadata_xml)(meta.h, &mut mx) } == 0 && !mx.data.is_null() {
+                let xml = unsafe { std::slice::from_raw_parts(mx.data as *const u8, mx.size as usize) };
+                with_display = display_channels(&String::from_utf8_lossy(xml));
+                unsafe { (a.free)(mx.data) };
+            }
             let mut dh: Handle = 0;
             if unsafe { (a.metadata_doc_info)(meta.h, &mut dh) } == 0 {
                 let doc = Owned { h: dh, release: a.release_doc_info };
                 let _ = unsafe { (a.doc_scaling)(doc.h, &mut scaling) };
                 let mut dsh: Handle = 0;
-                if !brightfield && unsafe { (a.doc_display_settings)(doc.h, &mut dsh) } == 0 {
+                if with_display > 0 && unsafe { (a.doc_display_settings)(doc.h, &mut dsh) } == 0 {
                     let ds = Owned { h: dsh, release: a.release_display_settings };
                     let sixteen = pixel_type == PT_GRAY16 || pixel_type == PT_BGR48;
                     for (i, ch) in channels.iter_mut().enumerate() {
@@ -534,7 +562,11 @@ impl CziSource {
                             lut_count: 0,
                             lut: std::ptr::null(),
                         };
-                        if unsafe { (a.fill_composition)(ds.h, c.start + i as i32, sixteen, &mut ci) } == 0 {
+                        let index = c.start + i as i32;
+                        if index < 0 || index as usize >= with_display {
+                            continue;
+                        }
+                        if unsafe { (a.fill_composition)(ds.h, index, sixteen, &mut ci) } == 0 {
                             ch.comp = Some(ci);
                         }
                     }
@@ -732,6 +764,7 @@ mod tests {
         assert_eq!(std::mem::size_of::<AttachmentInfo>(), 16 + 9 + 255 + 1 + 3 + 8);
         assert_eq!(std::mem::size_of::<CompositionChannelInfo>(), 28);
         assert_eq!(std::mem::size_of::<ScalingInfo>(), 24);
+        assert_eq!(std::mem::size_of::<MetadataXml>(), 16);
         assert_eq!(std::mem::size_of::<SubBlockInfo>(), 8 + 40 + 16 + 8 + 4);
     }
 
@@ -741,7 +774,195 @@ mod tests {
         assert_eq!(associated_name("Label"), Some("label"));
         assert_eq!(associated_name("Other"), None);
         assert_eq!(z_offsets(3, 0.5e-6), vec![Some(-500.0), Some(0.0), Some(500.0)]);
-        assert_eq!(z_offsets(2, f64::NAN), vec![None, None]);
+        for step in [f64::NAN, 0.0, -1e-6, f64::INFINITY] {
+            assert_eq!(z_offsets(2, step), vec![None, None], "{step}");
+        }
+        assert_eq!((cstr_bytes(b"Label\0\0x"), cstr_bytes(b"CZI")), ("Label".into(), "CZI".into()));
+    }
+
+    /// One picture in a hand-built CZI: channel, plane, position, size, pixel type, pixels.
+    struct Block<'a> {
+        c: i32,
+        z: i32,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        px: i32,
+        data: &'a [u8],
+    }
+
+    /// The smallest CZI libCZI reads: file header, uncompressed sub-blocks, directory, metadata.
+    fn czi_file(blocks: &[Block], xml: &str) -> Vec<u8> {
+        fn segment(f: &mut Vec<u8>, id: &str, body: &[u8]) -> i64 {
+            f.resize(f.len().next_multiple_of(32), 0);
+            let at = f.len() as i64;
+            let mut head = id.as_bytes().to_vec();
+            head.resize(16, 0);
+            let len = body.len().next_multiple_of(32) as i64;
+            head.extend(len.to_le_bytes());
+            head.extend((body.len() as i64).to_le_bytes());
+            f.extend(head);
+            f.extend(body);
+            f.resize((at + 32 + len) as usize, 0);
+            at
+        }
+        let entry = |b: &Block, at: i64| {
+            let mut e = b"DV".to_vec();
+            e.extend(b.px.to_le_bytes());
+            e.extend(at.to_le_bytes());
+            e.extend([0; 4 + 4 + 1 + 5]); // file part, compression (none), pyramid type, spare
+            e.extend(5i32.to_le_bytes());
+            for (d, start, size) in [("X", b.x, b.w), ("Y", b.y, b.h), ("C", b.c, 1), ("Z", b.z, 1), ("M", 0, 1)] {
+                let mut name = d.as_bytes().to_vec();
+                name.resize(4, 0);
+                e.extend(name);
+                e.extend(start.to_le_bytes());
+                e.extend(size.to_le_bytes());
+                e.extend((start as f32).to_le_bytes());
+                e.extend(size.to_le_bytes());
+            }
+            e
+        };
+        let mut f = vec![0; 32 + 512];
+        let mut dir = (blocks.len() as i32).to_le_bytes().to_vec();
+        dir.resize(128, 0);
+        for b in blocks {
+            let at = f.len().next_multiple_of(32) as i64;
+            let mut body = vec![0; 8];
+            body.extend((b.data.len() as i64).to_le_bytes());
+            body.extend(entry(b, at));
+            body.resize(256, 0);
+            body.extend(b.data);
+            assert_eq!(segment(&mut f, "ZISRAWSUBBLOCK", &body), at);
+            dir.extend(entry(b, at));
+        }
+        let dir_at = segment(&mut f, "ZISRAWDIRECTORY", &dir);
+        let mut m = (xml.len() as i32).to_le_bytes().to_vec();
+        m.resize(256, 0);
+        m.extend(xml.as_bytes());
+        let meta_at = segment(&mut f, "ZISRAWMETADATA", &m);
+        let mut h = b"ZISRAWFILE\0\0\0\0\0\0".to_vec();
+        h.extend(512i64.to_le_bytes());
+        h.extend(512i64.to_le_bytes());
+        h.extend(1i32.to_le_bytes());
+        h.extend([0; 12]);
+        h.extend([7; 32]);
+        h.extend([0; 4]);
+        h.extend(dir_at.to_le_bytes());
+        h.extend(meta_at.to_le_bytes());
+        f[..h.len()].copy_from_slice(&h);
+        f
+    }
+
+    /// Open a hand-built CZI (None without libCZIAPI; CI has it).
+    fn open_built(name: &str, blocks: &[Block], xml: &str) -> Option<Result<CziSource, String>> {
+        if !available() {
+            eprintln!("skipping: libCZIAPI missing");
+            return None;
+        }
+        let p = std::env::temp_dir().join(format!("sv-czi-{name}-{}.czi", std::process::id()));
+        std::fs::write(&p, czi_file(blocks, xml)).unwrap();
+        Some(CziSource::open(p.to_str().unwrap()))
+    }
+
+    fn scaling(x: f64, y: f64, z: f64) -> String {
+        let d = |id: &str, v: f64| format!(r#"<Distance Id="{id}"><Value>{v:e}</Value></Distance>"#);
+        format!("<ImageDocument><Metadata><Scaling><Items>{}{}{}</Items></Scaling></Metadata></ImageDocument>", d("X", x), d("Y", y), d("Z", z))
+    }
+
+    #[test]
+    fn colour_tiles_in_place() {
+        // two 8 × 8 pictures at stage pixels (−5, 100) and (3, 104): a 16 × 12 image. Blue, green, red.
+        let (a, b) = ([10u8, 20, 200].repeat(64), [210u8, 110, 30].repeat(64));
+        let at = |x, y, data| Block { c: 0, z: 0, x, y, w: 8, h: 8, px: PT_BGR24, data };
+        let Some(s) = open_built("rgb", &[at(-5, 100, &a), at(3, 104, &b)], &scaling(0.5e-6, 0.25e-6, 0.0)) else { return };
+        let s = s.unwrap();
+        let i = s.info();
+        assert_eq!((i.width, i.height, i.calibrated), (16, 12, true));
+        assert!((i.mpp_x - 0.5).abs() < 1e-9 && (i.mpp_y - 0.25).abs() < 1e-9, "{} {}", i.mpp_x, i.mpp_y);
+        let t = s.tile(dz_max_level(16, 12), 0, 0, 0).unwrap();
+        assert_eq!(t.dimensions(), (16, 12));
+        for (x, y, want) in [(0, 0, [200, 20, 10]), (7, 7, [200, 20, 10]), (8, 4, [30, 110, 210]), (15, 11, [30, 110, 210]), (8, 3, [255; 3]), (7, 8, [255; 3])] {
+            assert_eq!(t.get_pixel(x, y).0, want, "({x}, {y})");
+        }
+        assert_eq!(s.region(8, 4, 4, 4, 4, 4, 0).unwrap().get_pixel(0, 0).0, [30, 110, 210]);
+        // every pixel different, read back one for one
+        let px: Vec<u8> = (0..7 * 5).flat_map(|i| [i as u8, 100 + i as u8, 200 + i as u8]).collect();
+        let s = open_built("ramp", &[Block { c: 0, z: 0, x: 0, y: 0, w: 7, h: 5, px: PT_BGR24, data: &px }], "<ImageDocument/>").unwrap().unwrap();
+        let t = s.region(0, 0, 7, 5, 7, 5, 0).unwrap();
+        for (k, p) in t.pixels().enumerate() {
+            let k = k as u8;
+            assert_eq!(p.0, [200 + k, 100 + k, k], "pixel {k}");
+        }
+        assert!(s.tile(dz_max_level(16, 12), 0, 0, 1).is_err(), "no second plane");
+    }
+
+    #[test]
+    fn deep_colour_shows_its_high_byte() {
+        let px: Vec<u8> = [0x0A01u16, 0x1402, 0xC803].iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<_>>().repeat(64);
+        let Some(s) = open_built("bgr48", &[Block { c: 0, z: 0, x: 0, y: 0, w: 8, h: 8, px: PT_BGR48, data: &px }], "<ImageDocument/>") else { return };
+        let s = s.unwrap();
+        assert!(!s.info().calibrated);
+        assert_eq!(s.tile(3, 0, 0, 0).unwrap().get_pixel(5, 5).0, [200, 20, 10]);
+        // every pixel different, with a low byte that must not show
+        let px: Vec<u8> = (0..35u8).flat_map(|k| [250, k, 251, 100 + k, 252, 200 + k]).collect();
+        let s = open_built("ramp48", &[Block { c: 0, z: 0, x: 0, y: 0, w: 7, h: 5, px: PT_BGR48, data: &px }], "<ImageDocument/>").unwrap().unwrap();
+        for (k, p) in s.region(0, 0, 7, 5, 7, 5, 0).unwrap().pixels().enumerate() {
+            let k = k as u8;
+            assert_eq!(p.0, [200 + k, 100 + k, k], "pixel {k}");
+        }
+    }
+
+    #[test]
+    fn planes_and_channels_of_a_stack() {
+        // 3 planes × 2 channels, numbered from 4 and 1, in no particular order; each picture its own grey
+        let v = |c: i32, z: i32| (20 + 100 * (c - 1) + 30 * (z - 4)) as u8;
+        let data: Vec<(i32, i32, Vec<u8>)> = [(2, 6), (1, 5), (2, 4), (1, 6), (1, 4), (2, 5)].iter().map(|&(c, z)| (c, z, vec![v(c, z); 64])).collect();
+        let blocks: Vec<Block> = data.iter().map(|(c, z, d)| Block { c: *c, z: *z, x: 0, y: 0, w: 8, h: 8, px: PT_GRAY8, data: d }).collect();
+        let Some(s) = open_built("stack", &blocks, &scaling(0.5e-6, 0.5e-6, 2e-6)) else { return };
+        let s = s.unwrap();
+        // no display settings in the file: the first channel as red, the second as green
+        let got: Vec<(Option<f64>, [u8; 3])> = s.info().z_planes.iter().map(|z| (z.offset_nm.map(f64::round), s.tile(3, 0, 0, z.index).unwrap().get_pixel(4, 4).0)).collect();
+        assert_eq!(got, vec![(Some(-2000.0), [20, 120, 0]), (Some(0.0), [50, 150, 0]), (Some(2000.0), [80, 180, 0])]);
+        assert_eq!(s.info().z_planes[1].index, 0, "the middle plane opens first");
+    }
+
+    #[test]
+    fn display_settings_for_some_or_all_channels() {
+        let (a, b) = ([100u8; 64], [200u8; 64]);
+        let blocks = [(0, &a), (1, &b)].map(|(c, d)| Block { c, z: 0, x: 0, y: 0, w: 8, h: 8, px: PT_GRAY8, data: d });
+        let xml = |channels: &str| format!("<ImageDocument><Metadata><DisplaySetting>{channels}</DisplaySetting></Metadata></ImageDocument>");
+        let ch = |k: u32, colour: &str| format!(r#"<Channel Id="Channel:{k}"><Low>0</Low><High>1</High><ColorMode>Color</ColorMode><Color>{colour}</Color></Channel>"#);
+        let both = format!("<Channels>{}{}</Channels>", ch(0, "#FF0000FF"), ch(1, "#FFFF0000"));
+        let one = format!("<Channels>{}</Channels>", ch(0, "#FF0000FF"));
+        assert_eq!([&xml(&both), &xml(&one), &xml("<Channels/>"), &xml(""), "<ImageDocument/>", ""].map(|x| display_channels(x)), [2, 1, 0, 0, 0, 0]);
+        assert_eq!(display_channels("<ImageDocument><Channels><Channel/></Channels></ImageDocument>"), 0, "the picture's channels, not display settings");
+        let px = |x: &str| open_built("display", &blocks, x).map(|s| s.unwrap().tile(3, 0, 0, 0).unwrap().get_pixel(4, 4).0);
+        let Some(full) = px(&xml(&both)) else { return };
+        // blue at 100/255 and red at 200/255, as the file asks
+        assert!(full[0].abs_diff(200) <= 1 && full[1] == 0 && full[2].abs_diff(100) <= 1, "{full:?}");
+        // settings missing for one or both channels: grey values as red and green, not a crash
+        for x in [xml(&one), xml("<Channels/>"), xml(""), "<ImageDocument/>".into()] {
+            assert_eq!(px(&x), Some([100, 200, 0]), "{x}");
+        }
+    }
+
+    #[test]
+    fn a_czi_cut_short_never_crashes() {
+        let px = [10u8, 20, 200].repeat(64);
+        let full = czi_file(&[Block { c: 0, z: 0, x: 0, y: 0, w: 8, h: 8, px: PT_BGR24, data: &px }], &scaling(0.5e-6, 0.5e-6, 0.0));
+        if !available() {
+            return;
+        }
+        let p = std::env::temp_dir().join(format!("sv-czi-cut-{}.czi", std::process::id()));
+        for cut in (0..full.len()).step_by(16) {
+            std::fs::write(&p, &full[..cut]).unwrap();
+            if let Ok(s) = CziSource::open(p.to_str().unwrap()) {
+                let _ = s.tile(3, 0, 0, 0);
+            }
+        }
+        let _ = std::fs::remove_file(&p);
     }
 
     #[test]

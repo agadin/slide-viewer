@@ -76,7 +76,7 @@ impl ScnImage {
 /// "#00ff00" → [0, 1, 0]
 pub fn parse_rgb(s: &str) -> Option<[f32; 3]> {
     let h = s.trim().strip_prefix('#')?;
-    if h.len() != 6 {
+    if h.len() != 6 || !h.is_ascii() {
         return None;
     }
     let v = |i: usize| u8::from_str_radix(&h[i..i + 2], 16).ok().map(|x| x as f32 / 255.0);
@@ -151,8 +151,12 @@ pub fn parse_scn_xml(xml: &str) -> Result<Vec<ScnImage>, String> {
     }
     let mut images: Vec<ScnImage> = Vec::new();
     for (k, mut im) in out {
+        im.levels.retain(|l| l.w > 0 && l.h > 0);
         if im.w == 0 || im.h == 0 || im.levels.is_empty() {
             continue;
+        }
+        if im.levels.iter().map(|l| l.w.max(l.h)).fold(im.w.max(im.h), u64::max) > u32::MAX as u64 {
+            return Err(format!("SCN image of implausible size {} × {}", im.w, im.h));
         }
         im.levels.sort_by_key(|l| l.r);
         for l in &mut im.levels {
@@ -223,7 +227,12 @@ struct Reader {
 impl Reader {
     fn new(tiff: Arc<Tiff>, img: &ScnImage, cache_bytes: usize) -> Result<Reader, String> {
         let mut levels = Vec::new();
+        let chan_ids = |l: &ScnLevel| l.ifds.iter().map(|i| i.0).collect::<Vec<_>>();
         for l in &img.levels {
+            // the channels' colours go by position: a level without all of them can't be used
+            if chan_ids(l) != chan_ids(&img.levels[0]) {
+                continue;
+            }
             let first = l.ifds[0].1;
             let tw = tiff.uint(first, TAG_TILE_WIDTH).ok_or("SCN image is not tiled")? as u32;
             let th = tiff.uint(first, TAG_TILE_LENGTH).ok_or("SCN image is not tiled")? as u32;
@@ -562,6 +571,144 @@ mod tests {
         // outside the image: black background (fluorescence)
         assert_eq!(s.region(4, 3, 4, 4, 4, 4, 0).unwrap().get_pixel(3, 3).0, [0, 0, 0]);
         let _ = std::fs::remove_file(&p);
+    }
+
+    use crate::source::bif::tests::{flat_jpeg, near, temp_file, tiff_file, V};
+
+    /// A directory of 16-px JPEG tiles, each of one colour.
+    fn dir(colours: &[[u8; 3]]) -> Vec<(u16, V)> {
+        vec![(TAG_COMPRESSION, V::Short(7)), (TAG_TILE_WIDTH, V::Short(16)), (TAG_TILE_LENGTH, V::Short(16)), (TAG_TILE_OFFSETS, V::Tiles(colours.iter().map(|c| flat_jpeg(16, 16, *c)).collect()))]
+    }
+
+    fn open_scn(name: &str, xml: &str, mut dirs: Vec<Vec<(u16, V)>>) -> Result<ScnSource, String> {
+        dirs[0].push((TAG_DESCRIPTION, V::Text(xml.into())));
+        ScnSource::open(&temp_file(name, &tiff_file(true, &dirs)))
+    }
+
+    fn colour(x: u32, y: u32) -> [u8; 3] {
+        [40 + 60 * x as u8, 40 + 90 * y as u8, 120]
+    }
+
+    #[test]
+    fn brightfield_slide_opens() {
+        // the slide: 40 × 24 px in 16-px tiles, and half size; the levels are listed small first.
+        // A picture of the whole glass is the macro.
+        let xml = r#"<scn><collection>
+            <image><pixels sizeX="16" sizeY="32"><dimension sizeX="16" sizeY="32" r="0" ifd="0"/></pixels><view sizeX="1600000" sizeY="3200000"/></image>
+            <image><pixels sizeX="40" sizeY="24"><dimension sizeX="20" sizeY="12" r="1" ifd="2"/><dimension sizeX="40" sizeY="24" r="0" ifd="1"/></pixels><view sizeX="20000" sizeY="12000"/></image>
+            </collection></scn>"#;
+        let tiles: Vec<[u8; 3]> = (0..6).map(|k| colour(k % 3, k / 3)).collect();
+        let s = open_scn("bf.scn", xml, vec![dir(&[[220, 200, 180], [90, 80, 70]]), dir(&tiles), dir(&[[250, 10, 10], [10, 10, 250]])]).unwrap();
+        let i = s.info();
+        assert_eq!((i.width, i.height, i.calibrated, i.mpp_x, i.mpp_y), (40, 24, true, 0.5, 0.5));
+        assert_eq!(i.levels.iter().map(|l| (l.width, l.height, l.downsample)).collect::<Vec<_>>(), vec![(40, 24, 1.0), (20, 12, 2.0)]);
+        let max = crate::source::dz_max_level(40, 24);
+        let t = s.tile(max, 0, 0, 0).unwrap();
+        for (x, y) in [(0, 0), (15, 15), (16, 0), (31, 15), (32, 0), (39, 15), (0, 16), (31, 23), (39, 23)] {
+            near(t.get_pixel(x, y), colour(x / 16, y / 16));
+        }
+        let t = s.tile(max - 1, 0, 0, 0).unwrap();
+        near(t.get_pixel(5, 5), [250, 10, 10]);
+        near(t.get_pixel(18, 5), [10, 10, 250]);
+        near(s.region(0, 0, 16, 16, 9, 9, 0).unwrap().get_pixel(3, 3), colour(0, 0));
+        // across the image's edge: white, not the tile's padding
+        let t = s.region(30, 14, 20, 20, 20, 20, 0).unwrap();
+        near(t.get_pixel(0, 0), colour(1, 0));
+        near(t.get_pixel(9, 9), colour(2, 1));
+        near(t.get_pixel(10, 5), [255; 3]);
+        near(t.get_pixel(5, 10), [255; 3]);
+        assert_eq!(i.associated, vec!["macro"]);
+        let m = s.associated("macro").unwrap();
+        near(m.get_pixel(8, 4), [220, 200, 180]);
+        near(m.get_pixel(8, m.height() - 4), [90, 80, 70]);
+        assert!(s.associated("label").is_err());
+    }
+
+    #[test]
+    fn fluorescence_tiles_and_edges() {
+        // 24 × 16: two tiles per channel, the 2nd half padding; green bright left, red bright right.
+        // Channel numbers, not the order in the file, join pictures and colours.
+        let xml = r##"<scn><image><pixels sizeX="24" sizeY="16">
+            <dimension sizeX="24" sizeY="16" r="0" c="5" ifd="0"/><dimension sizeX="24" sizeY="16" r="0" c="2" ifd="1"/></pixels>
+            <channel index="5" rgb="#ff0000"/><channel index="2" rgb="#00ff00"/></image></scn>"##;
+        let s = open_scn("fl.scn", xml, vec![dir(&[[10; 3], [200; 3]]), dir(&[[200; 3], [10; 3]])]).unwrap();
+        assert!(!s.info().calibrated, "no view size, no scale");
+        let t = s.region(0, 0, 32, 16, 32, 16, 0).unwrap();
+        let (l, r, out) = (t.get_pixel(8, 8).0, t.get_pixel(20, 8).0, t.get_pixel(24, 8).0);
+        assert!(l[1] > 200 && l[0] < 60, "green on the left: {l:?}");
+        assert!(r[0] > 200 && r[1] < 60, "red on the right: {r:?}");
+        assert_eq!(out, [0; 3], "outside is black");
+    }
+
+    #[test]
+    fn files_that_cant_be_shown() {
+        let img = |w: u32, view: &str, ifd: u32| format!(r#"<image><pixels sizeX="{w}" sizeY="16"><dimension sizeX="{w}" sizeY="16" r="0" ifd="{ifd}"/></pixels>{view}</image>"#);
+        let one = format!("<scn>{}</scn>", img(16, "", 0));
+        assert!(open_scn("bad.scn", &one, vec![dir(&[[90; 3]])]).is_ok());
+        let with = |tag: u16, v: V| {
+            let mut d = dir(&[[90; 3]]);
+            d.retain(|e| e.0 != tag);
+            d.push((tag, v));
+            open_scn("bad.scn", &one, vec![d]).err().unwrap_or_else(|| panic!("tag {tag}: opened"))
+        };
+        assert!(with(TAG_COMPRESSION, V::Short(5)).contains("compression 5"));
+        for v in [0, 16385] {
+            assert!(with(TAG_TILE_WIDTH, V::Long(v)).contains("tile size"));
+            assert!(with(TAG_TILE_LENGTH, V::Long(v)).contains("tile size"));
+        }
+        assert!(open_scn("bad.scn", &format!("<scn>{}</scn>", img(16, "", 7)), vec![dir(&[[90; 3]])]).is_err(), "no such directory");
+        // more tiles in the picture than in the file
+        let s = open_scn("bad.scn", &format!("<scn>{}</scn>", img(32, "", 0)), vec![dir(&[[90; 3]])]).unwrap();
+        assert!(s.region(0, 0, 16, 16, 16, 16, 0).is_ok());
+        assert!(s.region(16, 0, 16, 16, 16, 16, 0).is_err());
+        // two scan areas on one glass
+        let v = |w: u32, h: u32| format!(r#"<view sizeX="{w}" sizeY="{h}"/>"#);
+        let two = format!("<scn>{}{}{}</scn>", img(16, &v(1_000_000, 3_000_000), 0), img(16, &v(8000, 8000), 1), img(16, &v(4000, 4000), 2));
+        let e = open_scn("two.scn", &two, vec![dir(&[[90; 3]]), dir(&[[90; 3]]), dir(&[[90; 3]])]).err().unwrap();
+        assert!(e.contains("2 scan areas"), "{e}");
+    }
+
+    #[test]
+    fn whole_glass_scan_area_and_main_image() {
+        let im = |w: u64, h: u64, nm: f64, view: (f64, f64)| ScnImage { w, h, nm_per_px: Some(nm), levels: vec![], channels: vec![], view: Some(view) };
+        let glass = im(100, 300, 1e4, (1e6, 3e6));
+        // a strip as wide as the glass, or as long, is still a part of it
+        assert_eq!(scan_areas(&[glass.clone(), im(9, 9, 500.0, (1e6, 2.6e6)), im(9, 9, 500.0, (0.8e6, 3e6)), im(9, 9, 500.0, (0.95e6, 2.9e6))]), vec![1, 2]);
+        // the same scale twice: the one with more pixels, not the longer one
+        assert_eq!(pick_images(&[im(10, 100, 500.0, (1.0, 1.0)), im(60, 40, 500.0, (1.0, 1.0)), glass]).0, 1);
+    }
+
+    // ---- damaged files
+
+    #[test]
+    fn colour_text_that_isnt_ascii() {
+        assert_eq!(parse_rgb("#é00é"), None);
+        assert_eq!(parse_rgb("#€€"), None);
+    }
+
+    #[test]
+    fn level_without_all_its_channels_is_left_out() {
+        // level 1 has only channel 1; showing it would put its picture in channel 0's colour
+        let xml = r##"<scn><image><pixels sizeX="32" sizeY="16">
+            <dimension sizeX="32" sizeY="16" r="0" c="0" ifd="0"/><dimension sizeX="32" sizeY="16" r="0" c="1" ifd="1"/>
+            <dimension sizeX="16" sizeY="8" r="1" c="1" ifd="2"/></pixels><view sizeX="16000" sizeY="8000"/>
+            <channel index="0" rgb="#0000ff"/><channel index="1" rgb="#ff0000"/></image></scn>"##;
+        let s = open_scn("chan.scn", xml, vec![dir(&[[200; 3], [10; 3]]), dir(&[[10; 3], [200; 3]]), dir(&[[200; 3]])]).unwrap();
+        assert_eq!(s.info().levels.len(), 1);
+        let o = s.overview(16, 0).unwrap();
+        let (l, r) = (o.get_pixel(2, 2).0, o.get_pixel(13, 2).0);
+        assert!(l[2] > 200 && l[0] < 60 && r[0] > 200 && r[2] < 60, "blue then red: {l:?} {r:?}");
+    }
+
+    #[test]
+    fn absurd_sizes_are_errors() {
+        for (w, h) in [("0", "16"), ("1e30", "1e30"), ("4294967296", "16"), ("-5", "16")] {
+            // the image's size, then a level's
+            for (iw, ih, lw, lh) in [(w, h, "16", "16"), ("16", "16", w, h)] {
+                let xml = format!(r#"<scn><image><pixels sizeX="{iw}" sizeY="{ih}"><dimension sizeX="{lw}" sizeY="{lh}" r="0" ifd="0"/></pixels></image></scn>"#);
+                assert!(open_scn("size.scn", &xml, vec![dir(&[[90; 3]])]).is_err(), "{iw} × {ih}, level {lw} × {lh}");
+            }
+        }
     }
 
     /// Leica-Fluorescence-1.scn from the OpenSlide test data, when present.
