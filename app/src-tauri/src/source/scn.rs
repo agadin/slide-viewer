@@ -76,7 +76,7 @@ impl ScnImage {
 /// "#00ff00" → [0, 1, 0]
 pub fn parse_rgb(s: &str) -> Option<[f32; 3]> {
     let h = s.trim().strip_prefix('#')?;
-    if h.len() != 6 {
+    if h.len() != 6 || !h.is_ascii() {
         return None;
     }
     let v = |i: usize| u8::from_str_radix(&h[i..i + 2], 16).ok().map(|x| x as f32 / 255.0);
@@ -151,8 +151,12 @@ pub fn parse_scn_xml(xml: &str) -> Result<Vec<ScnImage>, String> {
     }
     let mut images: Vec<ScnImage> = Vec::new();
     for (k, mut im) in out {
+        im.levels.retain(|l| l.w > 0 && l.h > 0);
         if im.w == 0 || im.h == 0 || im.levels.is_empty() {
             continue;
+        }
+        if im.levels.iter().map(|l| l.w.max(l.h)).fold(im.w.max(im.h), u64::max) > u32::MAX as u64 {
+            return Err(format!("SCN image of implausible size {} × {}", im.w, im.h));
         }
         im.levels.sort_by_key(|l| l.r);
         for l in &mut im.levels {
@@ -223,7 +227,12 @@ struct Reader {
 impl Reader {
     fn new(tiff: Arc<Tiff>, img: &ScnImage, cache_bytes: usize) -> Result<Reader, String> {
         let mut levels = Vec::new();
+        let chan_ids = |l: &ScnLevel| l.ifds.iter().map(|i| i.0).collect::<Vec<_>>();
         for l in &img.levels {
+            // the channels' colours go by position: a level without all of them can't be used
+            if chan_ids(l) != chan_ids(&img.levels[0]) {
+                continue;
+            }
             let first = l.ifds[0].1;
             let tw = tiff.uint(first, TAG_TILE_WIDTH).ok_or("SCN image is not tiled")? as u32;
             let th = tiff.uint(first, TAG_TILE_LENGTH).ok_or("SCN image is not tiled")? as u32;
@@ -562,6 +571,51 @@ mod tests {
         // outside the image: black background (fluorescence)
         assert_eq!(s.region(4, 3, 4, 4, 4, 4, 0).unwrap().get_pixel(3, 3).0, [0, 0, 0]);
         let _ = std::fs::remove_file(&p);
+    }
+
+    use crate::source::bif::tests::{flat_jpeg, temp_file, tiff_file, V};
+
+    /// A directory of 16-px JPEG tiles, each of one colour.
+    fn dir(colours: &[[u8; 3]]) -> Vec<(u16, V)> {
+        vec![(TAG_COMPRESSION, V::Short(7)), (TAG_TILE_WIDTH, V::Short(16)), (TAG_TILE_LENGTH, V::Short(16)), (TAG_TILE_OFFSETS, V::Tiles(colours.iter().map(|c| flat_jpeg(16, 16, *c)).collect()))]
+    }
+
+    fn open_scn(name: &str, xml: &str, mut dirs: Vec<Vec<(u16, V)>>) -> Result<ScnSource, String> {
+        dirs[0].push((TAG_DESCRIPTION, V::Text(xml.into())));
+        ScnSource::open(&temp_file(name, &tiff_file(true, &dirs)))
+    }
+
+    // ---- damaged files
+
+    #[test]
+    fn colour_text_that_isnt_ascii() {
+        assert_eq!(parse_rgb("#é00é"), None);
+        assert_eq!(parse_rgb("#€€"), None);
+    }
+
+    #[test]
+    fn level_without_all_its_channels_is_left_out() {
+        // level 1 has only channel 1; showing it would put its picture in channel 0's colour
+        let xml = r##"<scn><image><pixels sizeX="32" sizeY="16">
+            <dimension sizeX="32" sizeY="16" r="0" c="0" ifd="0"/><dimension sizeX="32" sizeY="16" r="0" c="1" ifd="1"/>
+            <dimension sizeX="16" sizeY="8" r="1" c="1" ifd="2"/></pixels><view sizeX="16000" sizeY="8000"/>
+            <channel index="0" rgb="#0000ff"/><channel index="1" rgb="#ff0000"/></image></scn>"##;
+        let s = open_scn("chan.scn", xml, vec![dir(&[[200; 3], [10; 3]]), dir(&[[10; 3], [200; 3]]), dir(&[[200; 3]])]).unwrap();
+        assert_eq!(s.info().levels.len(), 1);
+        let o = s.overview(16, 0).unwrap();
+        let (l, r) = (o.get_pixel(2, 2).0, o.get_pixel(13, 2).0);
+        assert!(l[2] > 200 && l[0] < 60 && r[0] > 200 && r[2] < 60, "blue then red: {l:?} {r:?}");
+    }
+
+    #[test]
+    fn absurd_sizes_are_errors() {
+        for (w, h) in [("0", "16"), ("1e30", "1e30"), ("4294967296", "16"), ("-5", "16")] {
+            // the image's size, then a level's
+            for (iw, ih, lw, lh) in [(w, h, "16", "16"), ("16", "16", w, h)] {
+                let xml = format!(r#"<scn><image><pixels sizeX="{iw}" sizeY="{ih}"><dimension sizeX="{lw}" sizeY="{lh}" r="0" ifd="0"/></pixels></image></scn>"#);
+                assert!(open_scn("size.scn", &xml, vec![dir(&[[90; 3]])]).is_err(), "{iw} × {ih}, level {lw} × {lh}");
+            }
+        }
     }
 
     /// Leica-Fluorescence-1.scn from the OpenSlide test data, when present.
