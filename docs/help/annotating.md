@@ -130,7 +130,7 @@ The web version of Slide Viewer shows the course's slide library in your browser
 
 Annotations saved in the browser aren't tied to your name, and they're kept only while you keep using the web version: they are removed after **7 days without a visit**. Each time you open the web version, and while you work in it, the 7 days start again.
 
-When you come back after more than 7 days, a message says when your last visit was and that the annotations from it will be removed. Choose **Download all first** to get the `.zip` described above before they go, or **Remove**. Either way they're removed from the browser, and you start with no annotations. To keep your work longer, download it now and then.
+When you come back after more than 7 days, a message says when your last visit was and that the annotations from it will be removed. Choose **Download all first** to get the `.zip` described above before they go, or **Remove**. Either way they're removed from the browser, and you start with no annotations. If the browser can't save your latest change to the open slide, **Download all first** removes nothing: the message says so, and you can try again or choose **Remove**. To keep your work longer, download it now and then.
 
 ## Working with NDP.view2
 

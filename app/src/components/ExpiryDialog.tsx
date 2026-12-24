@@ -7,7 +7,7 @@ import { RETENTION_DAYS, answerExpiry, useExpiry } from "../lib/retention";
  * moves between the two buttons, and the focus starts on the safe one (download first).
  */
 export function ExpiryDialog() {
-  const { pending, busy } = useExpiry();
+  const { pending, busy, problem } = useExpiry();
   if (!pending) return null;
   const when = new Date(pending.lastVisit).toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "long", year: "numeric" });
   const files = `${pending.count} slide${pending.count === 1 ? "" : "s"}`;
@@ -19,6 +19,11 @@ export function ExpiryDialog() {
         without a visit, so the annotations saved here (on {files}) have expired and will now be removed.
       </p>
       <p className="muted small">Download them first to keep a copy: one .zip with an .ndpa file per slide, which you can import again or open in NDP.view2.</p>
+      {problem && (
+        <p className="warn" role="alert">
+          {problem}
+        </p>
+      )}
       <div className="modal-actions">
         <div className="grow" />
         <button className="btn ghost" onClick={() => void answerExpiry(false)} disabled={busy}>

@@ -108,17 +108,18 @@ Needs a decision:
   both files exist and differ, the student chooses; the other file is set aside in app data, and a copy that
   wasn't loaded is never written over (`copies.ts`, `autosave.ts`, `files::set_aside`). `annotation_for` in
   `scan.rs` has a test now.
-- [ ] O2. "Download all first" goes on to remove everything when the browser refused to save the last edit.
-- [ ] O3. Colour names that mislead: strong dark reds (`#B22222`) are "brown", sienna (`#A0522D`) is "red", and in
-  Simple `#D664AA` is "purple" and coral (`#FF7F50`) is "light pink". Suggested first: "brown" only for dull reds.
-- [ ] O4. The sampler's "shown as" colour is wrong while Sharpen is on: it filters only the sampled square,
-  without the pixels around it.
+- [x] O2. "Download all first" went on to remove everything when the browser refused to save the last edit. Decided:
+  stop and warn. What is stored is downloaded, nothing is removed, and the dialog says why (`answerExpiry`).
+- [x] O3. Colour names that misled. Decided: fix them all. Strong dark reds are "red" and only dull ones "brown", sienna
+  is "brown"; in Simple, coral is "light orange" and `#D664AA` is "pink".
+- [x] O4. The "shown as" colour was wrong while Sharpen was on. Decided: read the neighbouring pixels too, so it matches
+  the whole picture filtered (`readColour`).
 
 Not tested:
 
 - [ ] O5. The React wiring: the autosave timer and loading on open (`useAnnotationFile`), and the start check for
   old annotations (`useAnnotationRetention`). It needs a way to render components in the tests.
-- [ ] O6. The new Rust tests on Windows, until CI has run them.
+- [x] O6. The new Rust tests on Windows: CI ran them (#18), all pass.
 - [ ] O7. The slide format readers (`app/src-tauri/src/source/`) and the other TypeScript modules: no mutation
   test yet.
 - [ ] O8. `npm run test:logic` hung once (no output, no CPU) and then ran cleanly more than 30 times. Cause unknown.
