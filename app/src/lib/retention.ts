@@ -5,7 +5,10 @@
  *  - expiry (`can.annotationExpiry`): the browser holds anonymous progress only while it is used. Each start,
  *    autosave and return to the tab records the time of the visit; at start, when the last visit was more
  *    than RETENTION_DAYS ago and annotations are stored, the expiry dialog (components/ExpiryDialog.tsx)
- *    offers "Download all first" or "Remove", and the annotations are removed either way.
+ *    offers "Download all first" or "Remove", and the annotations are removed either way;
+ *  - no storage at all (`annotationsLast` is false: a private window, or a browser set to refuse it): the
+ *    annotations are gone when the page closes, so the student is told at once, in the Annotations tab for as
+ *    long as it stays so, and by the browser's own question when they leave with work they would lose.
  *
  * The decisions (`isExpired`, `startCheck`, `expireNow`, `archiveFiles`) take the platform and the clock as
  * arguments, so tests run them with a fake store and a fake clock. On the desktop both capabilities are off
@@ -166,11 +169,48 @@ export async function answerExpiry(downloadFirst: boolean): Promise<void> {
   st.setUi({ toast: { text: `Removed the annotations of ${plural(removed)}${downloadFirst ? " after downloading them" : ""}.`, kind: "info" } });
 }
 
+/** the browser refuses to store anything: annotations last only until the page closes */
+export const useTemporary = create<{ temporary: boolean }>(() => ({ temporary: false }));
+export const TEMPORARY_TOAST = "This browser doesn't let Slide Viewer save. Download your annotations before you close or reload this page.";
+
+/** tell the student, and have the browser ask before the page closes with annotations on any slide */
+function warnTemporary(): () => void {
+  useTemporary.setState({ temporary: true });
+  useStore.getState().setUi({ toast: { text: TEMPORARY_TOAST, kind: "error" } });
+  const work = new Set<string>();
+  const note = () => {
+    const { slide, annotations: a } = useStore.getState();
+    if (!slide.path) return;
+    if (a.items.length || a.description) work.add(slide.path);
+    else if (a.save === "saved") work.delete(slide.path); // the last one was deleted (not: a slide that is still loading)
+  };
+  note();
+  const unsub = useStore.subscribe((s, prev) => {
+    if (s.annotations !== prev.annotations) note();
+  });
+  const leaving = (e: BeforeUnloadEvent) => {
+    if (work.size) e.preventDefault();
+  };
+  window.addEventListener("beforeunload", leaving);
+  return () => {
+    unsub();
+    window.removeEventListener("beforeunload", leaving);
+    useTemporary.setState({ temporary: false });
+  };
+}
+
 /** mounted once by App.tsx: the start check, and visits recorded while the app is in use */
 export function useAnnotationRetention(): void {
   useEffect(() => {
     if (!hostPlatform.can.annotationExpiry) return;
     let alive = true;
+    let stopWarning = () => {};
+    hostPlatform
+      .annotationsLast()
+      .then((lasts) => {
+        if (alive && !lasts) stopWarning = warnTemporary();
+      })
+      .catch((e) => console.warn(`Couldn't check whether the browser stores annotations: ${e}`));
     startCheck()
       .then((pending) => {
         if (!alive) return;
@@ -188,6 +228,7 @@ export function useAnnotationRetention(): void {
     const timer = setInterval(visible, 30 * 60 * 1000);
     return () => {
       alive = false;
+      stopWarning();
       unsub();
       clearInterval(timer);
       document.removeEventListener("visibilitychange", visible);

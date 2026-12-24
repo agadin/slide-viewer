@@ -12,7 +12,8 @@
  *     on this machine; xmllint too when installed), "Download all" gives a .zip holding that .ndpa (read back
  *     here, and `unzip -t` when installed), "Import .ndpa…" loads an edited copy, a snapshot downloads as PNG;
  *     then the last visit is made 8 days old, and after a reload the expiry dialog's Remove deletes the
- *     annotations; and nothing logs an error.
+ *     annotations; in a browser that refuses storage the student is told so and asked before leaving with a pin;
+ *     and nothing logs an error.
  *
  * Everything goes in a temporary folder that is removed afterwards (WEB_E2E_KEEP=1 keeps it).
  * Exits 1 on any failed check. Stops only the server it started.
@@ -386,6 +387,39 @@ async function main() {
     await page.waitForFunction((n) => document.title.includes(n), NAME, { timeout: 15000 });
     await sleep(1500);
     check((await page.getByRole("dialog", { name: /expired/i }).count()) === 0 && (await page.locator(".ann-list li").count()) === 0, "a reload asks nothing and stays empty");
+
+    // a browser that refuses storage (blocked site data, some private windows)
+    const ctx2 = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+    await ctx2.addInitScript(() => {
+      IDBFactory.prototype.open = () => {
+        throw new DOMException("denied", "SecurityError");
+      };
+    });
+    const p2 = await ctx2.newPage();
+    const asked = [];
+    p2.on("console", (m) => m.type() === "error" && errors.push(m.text()));
+    p2.on("pageerror", (e) => errors.push(String(e)));
+    p2.on("dialog", (d) => (asked.push(d.type()), void d.dismiss()));
+    await p2.goto(BASE);
+    const told = await p2.locator(".sv-toast", { hasText: "doesn't let Slide Viewer save" }).waitFor({ timeout: 15000 }).then(() => true, () => false);
+    check(told, "without browser storage: a message at start says that nothing is kept");
+    await p2.locator('[role="treeitem"]', { hasText: "web-e2e" }).click();
+    await p2.waitForSelector(".openseadragon-canvas");
+    await p2.getByRole("tab", { name: /annotations/i }).click();
+    check(await p2.locator(".ann-note", { hasText: "gone when you close or reload this page" }).isVisible(), "…the Annotations tab keeps saying it");
+    await sleep(1500);
+    const c3 = await p2.locator(".openseadragon-canvas").boundingBox();
+    await p2.locator(".openseadragon-canvas").focus();
+    await p2.keyboard.press("p");
+    await p2.mouse.click(c3.x + c3.width * 0.5, c3.y + c3.height * 0.5);
+    await p2.locator(".ann-title-editor").fill("Not kept");
+    await p2.keyboard.press("Enter");
+    const honest = await p2.locator(".ann-status", { hasText: "Not kept after this page closes" }).waitFor({ timeout: 10000 }).then(() => true, () => false);
+    check(honest, "…and a pin isn't called saved");
+    await p2.close({ runBeforeUnload: true });
+    for (let i = 0; i < 50 && !asked.length; i++) await sleep(100);
+    check(asked[0] === "beforeunload" && !p2.isClosed(), "…leaving with the pin asks first", asked.join(", "));
+    await ctx2.close();
 
     check(tileBad.length === 0, "every tile request answered 200", tileBad.slice(0, 5).join(", "));
     check(errors.length === 0, "no console errors", errors.slice(0, 5).join(" | "));

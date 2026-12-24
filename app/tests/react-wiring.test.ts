@@ -2,12 +2,13 @@
 // are loaded and saved (`useAnnotationFile`) and when a visit is recorded (`useAnnotationRetention`), and the
 // two dialogs that ask the student something. They run in React on a fake clock (render.ts) with the fake
 // hosts of autosave.test.ts and retention.test.ts.
+import { createElement } from "react";
 import { eq, ok, test } from "./harness";
 import { render, type Page } from "./render";
 import { A, ann, appDataOf, gate, inFile, ndpa, pin, primaryOf, shown, withHost, type Host } from "./autosave.test";
 import { inWebApp, pin as webPin } from "./retention.test";
 import { useAnnotationFile } from "../src/lib/autosave";
-import { useAnnotationRetention, useExpiry, DAY_MS } from "../src/lib/retention";
+import { TEMPORARY_TOAST, useAnnotationRetention, useExpiry, useTemporary, DAY_MS } from "../src/lib/retention";
 import { setDescription, useAnnUi } from "../src/lib/annotations";
 import { answerCopies, askWhichCopy, type CopiesQuestion } from "../src/lib/copies";
 import { fireMenu } from "../src/lib/menu";
@@ -16,6 +17,7 @@ import { useSettings } from "../src/lib/settings";
 import { useStore } from "../src/lib/store";
 import { CopiesDialog } from "../src/components/CopiesDialog";
 import { ExpiryDialog } from "../src/components/ExpiryDialog";
+import { AnnotationPanel } from "../src/components/AnnotationPanel";
 
 const B = "/s/B.ndpi";
 const st = () => useStore.getState();
@@ -243,6 +245,10 @@ test("wiring: File ▸ Export .ndpa exports what is on screen", async () => {
 
 // ---------------------------------------------------------------- useAnnotationRetention
 
+function TemporaryApp() {
+  useAnnotationRetention();
+  return createElement(AnnotationPanel);
+}
 function VisitingApp() {
   useAnnotationRetention();
   return null;
@@ -366,6 +372,65 @@ test("wiring: no visit is recorded while the expiry question waits, nor after th
       await page.setVisible(true);
       eq(await web.lastVisit(), start, "then an autosave or the tab is no visit any more");
     }, clock);
+  });
+});
+
+/** would the browser ask before the page closes? */
+const asksBeforeLeaving = () => !window.dispatchEvent(new window.Event("beforeunload", { cancelable: true }));
+
+test("wiring: a browser that stores nothing: the student is told, and asked before losing work", async () => {
+  await inWebApp(async ({ clock }) => {
+    const before = useStore.getState();
+    platform.annotationsLast = async () => false;
+    try {
+      st().setSlide({ path: "/Slide Library/a.svs", info: { id: 1, calibrated: true } as never });
+      st().setAnnotations({ items: [], description: "", save: "idle" });
+      st().setUi({ toast: null });
+      await render(TemporaryApp, async (page) => {
+        const text = () => page.document.body.textContent ?? "";
+        eq(st().ui.toast?.text, TEMPORARY_TOAST, "a message at start");
+        ok(text().includes("gone when you close or reload this page"), "the Annotations tab says so");
+        ok(!/saves automatically|removed after/.test(text()), "and promises nothing else");
+        ok(!asksBeforeLeaving(), "nothing to lose yet: no question");
+        await page.do(() => st().setAnnotations({ items: [webPin("Q1")], save: "saved" }));
+        ok(!/Saved/.test(text()) && text().includes("Not kept after this page closes"), "a save isn't shown as one");
+        ok(asksBeforeLeaving(), "with a pin on the slide the browser asks");
+        await page.do(() => st().setSlide({ path: "/Slide Library/b.svs" }));
+        await page.do(() => st().setAnnotations({ items: [], save: "idle" }));
+        ok(asksBeforeLeaving(), "also from another slide");
+        await page.do(() => st().setSlide({ path: "/Slide Library/a.svs" }));
+        await page.do(() => st().setAnnotations({ items: [], save: "idle" }));
+        ok(asksBeforeLeaving(), "a slide that is still loading counts as it was");
+        await page.do(() => st().setAnnotations({ save: "saved" }));
+        ok(!asksBeforeLeaving(), "the last pin was deleted: nothing to lose");
+        await page.do(() => st().setAnnotations({ description: "a note", save: "dirty" }));
+        ok(asksBeforeLeaving(), "a description counts too");
+        await page.unmount();
+        ok(!asksBeforeLeaving() && !useTemporary.getState().temporary, "gone with the app");
+      }, clock);
+    } finally {
+      useStore.setState(before, true);
+    }
+  });
+});
+
+test("wiring: a browser that stores annotations: no warning", async () => {
+  await inWebApp(async ({ clock }) => {
+    const before = useStore.getState();
+    try {
+      st().setSlide({ path: "/Slide Library/a.svs", info: { id: 1, calibrated: true } as never });
+      st().setAnnotations({ items: [], description: "", save: "idle" });
+      st().setUi({ toast: null });
+      await render(TemporaryApp, async (page) => {
+        const text = page.document.body.textContent ?? "";
+        ok(st().ui.toast === null && !text.includes("gone when you close"), "nothing is said");
+        ok(/draw shapes\. Everything saves automatically in this browser and is removed after 7 days without a visit\./.test(text), "the usual text");
+        await page.do(() => st().setAnnotations({ items: [webPin("Q1")], save: "saved" }));
+        ok((page.document.querySelector(".ann-status")?.textContent ?? "") === "Saved" && !asksBeforeLeaving(), "saved, and no question on leaving");
+      }, clock);
+    } finally {
+      useStore.setState(before, true);
+    }
   });
 });
 

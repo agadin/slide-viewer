@@ -306,6 +306,7 @@ export function createWebPlatform(o: WebPlatformOptions): Platform {
       return Number.isFinite(t) ? t : null;
     },
     recordVisit: (at) => store().set(LAST_VISIT_KEY, String(Math.round(at))),
+    annotationsLast: () => store().lasts(),
 
     // ---- dialogs and the shell
     pickFolder: async () => null,

@@ -128,11 +128,13 @@ test("browser storage: without IndexedDB the app works until the page closes", a
       await s.set("b", "2");
       await s.delete("a");
       eq([await s.keys(), await s.get("a"), await s.get("b")], [["b"], undefined, "2"], `${name}: kept in memory`);
+      eq(await s.lasts(), false, `${name}: and says that it won't last`);
     });
 });
 
 test("browser storage: a browser without persistent storage can still save", async () => {
   const f = fakeIndexedDb();
+  await withIdb(f.indexedDB, async () => eq(await indexedDbStore().lasts(), true, "what IndexedDB keeps lasts"));
   await withIdb(f.indexedDB, async () => {
     Object.defineProperty(navigator, "storage", { configurable: true, value: undefined });
     await indexedDbStore().set("a", "1");
