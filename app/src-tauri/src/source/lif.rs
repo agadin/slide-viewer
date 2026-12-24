@@ -60,6 +60,8 @@ const RENDER_VERSION: u32 = 1;
 const KEEP_DISK: usize = 6;
 const STRETCH_LO: f64 = 0.001;
 const STRETCH_HI: f64 = 0.999;
+/// Most focal planes, time points or mosaic tiles we accept.
+const MAX_ITEMS: u64 = 1 << 20;
 /// Largest XML header we accept (UTF-16 code units).
 const MAX_XML_UNITS: u32 = 256 << 20;
 
@@ -158,7 +160,7 @@ fn read_container(f: &mut File) -> Result<(String, HashMap<String, Block>), Stri
         // a truncated or damaged tail: keep the blocks read so far
         let Some((id, size, hl)) = parsed else { break };
         let offset = pos + hl as u64;
-        if offset + size > file_len {
+        if size > file_len.saturating_sub(offset) {
             break;
         }
         blocks.insert(id, Block { offset, size });
@@ -410,6 +412,9 @@ impl LifImage {
         if self.channels.iter().any(|c| sample_bytes(c.resolution) != b) {
             return Err("channels of different bit depths".into());
         }
+        if let Some(c) = self.channels.iter().find(|c| c.resolution > 16) {
+            return Err(format!("{}-bit samples are not supported", c.resolution));
+        }
         Ok(b)
     }
     /// Byte offset of sample (0, 0) of channel `c`, focal plane `z`, mosaic tile `m` and time
@@ -465,12 +470,12 @@ impl LifImage {
                 for d in &axes {
                     let i = r % d.n;
                     r /= d.n;
-                    off += i * d.inc;
+                    off = off.saturating_add(i.saturating_mul(d.inc));
                     if d.id == DIM_T {
                         t = i;
                     }
                 }
-                f.push((off + self.channels[r as usize].inc, t));
+                f.push((off.saturating_add(self.channels[r as usize].inc), t));
             }
             f.sort_by_key(|x| x.0);
             f.into_iter().map(|x| x.1).collect()
@@ -503,11 +508,15 @@ impl LifImage {
         if self.width() > u32::MAX as u64 || self.height() > u32::MAX as u64 {
             return Err("image too large".into());
         }
-        let last = (0..self.channels.len())
-            .map(|c| self.plane_offset(c, self.size(DIM_Z) - 1, self.size(DIM_TILE) - 1, self.size(DIM_T) - 1))
-            .max()
-            .unwrap_or(0);
-        if last + self.plane_span()? > block_size {
+        for (id, what) in [(DIM_Z, "focal planes"), (DIM_T, "time points"), (DIM_TILE, "mosaic tiles")] {
+            if self.size(id) > MAX_ITEMS {
+                return Err(format!("implausible number of {what} ({})", self.size(id)));
+            }
+        }
+        // where the last sample ends (in 128 bits: damaged strides can be anything)
+        let axis = |id: u32| self.dim(id).map(|d| (d.n - 1) as u128 * d.inc as u128).unwrap_or(0);
+        let last = self.channels.iter().map(|c| c.inc).max().unwrap_or(0) as u128 + [DIM_X, DIM_Y, DIM_Z, DIM_TILE, DIM_T].map(axis).iter().sum::<u128>();
+        if last + bps as u128 > block_size as u128 {
             return Err(format!("pixel block too small ({block_size} bytes)"));
         }
         Ok(())
@@ -660,7 +669,7 @@ fn usable_images(all: Vec<LifImage>, blocks: &HashMap<String, Block>) -> (Vec<(L
                 return None;
             }
             let (w, h) = extent(&im);
-            if w * h > MAX_PIXELS || w > u32::MAX as u64 || h > u32::MAX as u64 {
+            if w.saturating_mul(h) > MAX_PIXELS || w > u32::MAX as u64 || h > u32::MAX as u64 {
                 why.push(format!("{}: image too large ({w} × {h})", im.name));
                 return None;
             }
@@ -911,7 +920,9 @@ impl LifSource {
         let bg = if self.rgb { 255 } else { 0 };
         let pyr = if big {
             let root = cache_dir("lif");
-            let dir = root.join(cache_key(&self.path)).join(format!("{}-z{}-t{}", self.img.memory_id, key.0, key.1));
+            // (the id comes from the file: never let it name another folder)
+            let id: String = self.img.memory_id.chars().map(|c| if c.is_alphanumeric() || c == '_' { c } else { '-' }).collect();
+            let dir = root.join(cache_key(&self.path)).join(format!("{id}-z{}-t{}", key.0, key.1));
             if let Some(p) = open_cached(&dir, w, h) {
                 p
             } else {
@@ -1264,6 +1275,60 @@ mod tests {
         std::fs::write(&p2, &lif).unwrap();
         assert!(LifSource::open(p2.to_str().unwrap()).unwrap().info().series.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn open_bytes(tag: &str, bytes: &[u8]) -> Result<LifSource, String> {
+        let p = std::env::temp_dir().join(format!("sv-lif-{tag}-{}.lif", std::process::id()));
+        std::fs::write(&p, bytes).unwrap();
+        let r = LifSource::open(p.to_str().unwrap());
+        let _ = std::fs::remove_file(&p);
+        r
+    }
+
+    // ---- damaged files
+
+    #[test]
+    fn block_size_that_wraps_around_ends_the_index() {
+        let el = element("a", "MemBlock_2", 64, &[(1, 8, 0.0, 1), (2, 8, 0.0, 8)], &[("Gray", 8, 0)], "");
+        let mut lif = build_lif(&wrap(&el), &[("MemBlock_2", &[7; 64]), ("MemBlock_3", &[])]);
+        // the last block's size takes the position back to the block's own start
+        let (n, header) = (lif.len(), 17 + 5 + 20);
+        lif[n - header + 9..n - header + 17].copy_from_slice(&(u64::MAX - header as u64 + 1).to_le_bytes());
+        assert_eq!(open_bytes("wrap", &lif).unwrap().info().width, 8, "the blocks before it still open");
+    }
+
+    #[test]
+    fn layouts_that_dont_fit_the_block_are_left_out() {
+        let gray = [("Gray", 8, 0)];
+        let huge = 1u64 << 62;
+        let cases: [(&str, Vec<(u32, u64, f64, u64)>); 5] = [
+            ("Y stride", vec![(1, 8, 0.0, 1), (2, 8, 0.0, huge)]),
+            ("Z stride", vec![(1, 8, 0.0, 1), (2, 8, 0.0, 8), (3, 5, 0.0, huge)]),
+            // every time point (or plane) at the same place: no limit from the block's size
+            ("time points", vec![(1, 8, 0.0, 1), (2, 8, 0.0, 8), (4, huge, 0.0, 0)]),
+            ("planes", vec![(1, 8, 0.0, 1), (2, 8, 0.0, 8), (3, huge, 0.0, 0)]),
+            ("tiles", vec![(1, 8, 0.0, 1), (2, 8, 0.0, 8), (10, huge, 0.0, 0)]),
+        ];
+        for (what, dims) in cases {
+            let lif = build_lif(&wrap(&element("a", "MemBlock_2", 64, &dims, &gray, "")), &[("MemBlock_2", &[7; 64])]);
+            let e = open_bytes("layout", &lif).err().unwrap_or_else(|| panic!("{what}: opened"));
+            assert!(e.contains("no readable image"), "{what}: {e}");
+        }
+    }
+
+    #[test]
+    fn far_apart_mosaic_tiles_are_too_large_not_a_crash() {
+        let tiles = r#"<Attachment Name="TileScanInfo"><Tile PosX="0" PosY="0"/><Tile PosX="1e9" PosY="1e9"/></Attachment>"#;
+        let el = element("a", "MemBlock_2", 128, &[(1, 8, 7e-6, 1), (2, 8, 7e-6, 8), (10, 2, 0.0, 64)], &[("Gray", 8, 0)], tiles);
+        let e = open_bytes("far", &build_lif(&wrap(&el), &[("MemBlock_2", &[7; 128])])).err().unwrap();
+        assert!(e.contains("too large"), "{e}");
+    }
+
+    #[test]
+    fn deeper_than_16_bits_is_refused_not_shown_as_noise() {
+        let el = element("float", "MemBlock_2", 256, &[(1, 8, 0.0, 4), (2, 8, 0.0, 32)], &[("Gray", 32, 0)], "");
+        let e = open_bytes("deep", &build_lif(&wrap(&el), &[("MemBlock_2", &[7; 256])])).err().unwrap();
+        assert!(e.contains("32-bit"), "{e}");
     }
 
     /// Two-channel, 3-plane z-stack plus a 2-tile mosaic in one file, opened end to end.
