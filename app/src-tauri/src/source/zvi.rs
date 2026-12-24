@@ -442,6 +442,9 @@ impl ZviSource {
         if raws.iter().any(|r| r.h.pixels.is_color() != pixels.is_color()) {
             return Err(format!("{path}: mixes colour and grey planes"));
         }
+        if raws.iter().any(|r| r.h.pixels.is16() != pixels.is16()) {
+            return Err(format!("{path}: mixes 8-bit and 16-bit planes"));
+        }
         if let Some(r) = raws.iter().find(|r| r.h.compression == Compression::Zlib) {
             return Err(format!("{path}: zlib-compressed ZVI planes are not supported ({})", r.path.display()));
         }
@@ -471,7 +474,7 @@ impl ZviSource {
         let offsets: Vec<Option<f64>> = if zs.len() <= 1 {
             vec![]
         } else if let Some(dz) = scale_z {
-            zs.iter().map(|&z| Some(((z - zs[nominal]) as f64 * dz * 1000.0).round())).collect()
+            zs.iter().map(|&z| Some(((z as f64 - zs[nominal] as f64) * dz * 1000.0).round())).collect()
         } else if focus.iter().all(Option::is_some) && focus.first() != focus.last() {
             let f0 = focus[nominal].unwrap();
             focus.iter().map(|f| Some(((f.unwrap() - f0) * 1000.0).round())).collect()
@@ -522,7 +525,7 @@ impl ZviSource {
         let tiles = layout_tiles(&stage, mpp)?;
         let width = tiles.iter().zip(&stage).map(|(p, s)| p.x as u64 + s.1 as u64).max().unwrap_or(1);
         let height = tiles.iter().zip(&stage).map(|(p, s)| p.y as u64 + s.2 as u64).max().unwrap_or(1);
-        if width * height > MAX_PIXELS || width > u32::MAX as u64 || height > u32::MAX as u64 {
+        if width.saturating_mul(height) > MAX_PIXELS || width > u32::MAX as u64 || height > u32::MAX as u64 {
             return Err(format!("{path}: image too large ({width} × {height})"));
         }
 
@@ -578,7 +581,8 @@ impl ZviSource {
     /// A plane's samples as u16 (grey: 1 per px; colour: R, G, B per px).
     fn read_item(&self, it: &Item) -> Result<Vec<u16>, String> {
         let h = &it.h;
-        let n = h.width as usize * h.height as usize;
+        // the header's size can be damaged: compare it with what the stream holds before allocating
+        let size = (h.width as u64 * h.height as u64).checked_mul(h.pixels.bytes() as u64);
         let bytes = {
             let mut cf = self.file.lock().unwrap();
             let mut s = cf.open_stream(&it.path).map_err(|e| format!("{}: {e}", it.path.display()))?;
@@ -586,7 +590,8 @@ impl ZviSource {
             let mut v = Vec::new();
             match h.compression {
                 Compression::None => {
-                    v.resize(n * h.pixels.bytes(), 0);
+                    let size = size.filter(|n| *n <= s.len().saturating_sub(h.data_offset as u64)).ok_or_else(|| format!("{}: the plane is cut short", it.path.display()))?;
+                    v.resize(size as usize, 0);
                     s.read_exact(&mut v).map_err(|e| format!("{}: {e}", it.path.display()))?;
                 }
                 _ => {
@@ -606,7 +611,7 @@ impl ZviSource {
                 img.to_luma8().into_raw().into_iter().map(u16::from).collect()
             });
         }
-        Ok(decode_raw(&bytes, h.pixels, n))
+        Ok(decode_raw(&bytes, h.pixels, h.width as usize * h.height as usize))
     }
 
     /// The stretch of each channel, from the nominal plane (sampling at most 16 tiles).
@@ -1077,6 +1082,52 @@ mod tests {
         assert!(dim.get_pixel(2, 2).0[2] < 200, "plane 1 is dimmer with the same stretch");
         assert_eq!(s.overview(20, 0).unwrap().dimensions(), (20, 15));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A ZVI file from image tags and (item stream, item tags).
+    fn write_zvi(name: &str, image_tags: &[(u32, Vec<u8>)], items: &[(Vec<u8>, Vec<(u32, Vec<u8>)>)]) -> PathBuf {
+        use std::io::Write;
+        let p = std::env::temp_dir().join(format!("sv-zvi-{name}-{}.zvi", std::process::id()));
+        let mut cf = cfb::create(&p).unwrap();
+        cf.create_storage_all("/Image/Tags").unwrap();
+        cf.create_stream("/Image/Tags/Contents").unwrap().write_all(&tag_stream(image_tags)).unwrap();
+        for (n, (stream, tags)) in items.iter().enumerate() {
+            cf.create_storage_all(format!("/Image/Item({n})/Tags")).unwrap();
+            cf.create_stream(format!("/Image/Item({n})/Contents")).unwrap().write_all(stream).unwrap();
+            cf.create_stream(format!("/Image/Item({n})/Tags/Contents")).unwrap().write_all(&tag_stream(tags)).unwrap();
+        }
+        cf.flush().unwrap();
+        p
+    }
+
+    fn gray16(n: u32, v: u16) -> Vec<u8> {
+        v.to_le_bytes().repeat(n as usize)
+    }
+
+    // ---- damaged files
+
+    #[test]
+    fn plane_bigger_than_its_stream_is_an_error() {
+        // the second plane's header claims a picture far larger than the stream
+        for (w, h) in [(40, 31), (1 << 30, 1 << 30), (u32::MAX, u32::MAX)] {
+            let items = [(item_stream(0, 0, 0, 40, 30, 2, 4, &gray16(1200, 500)), vec![]), (item_stream(1, 0, 0, w, h, 2, 4, &gray16(1200, 500)), vec![])];
+            let p = write_zvi("big", &[], &items);
+            let r = ZviSource::open(p.to_str().unwrap()).and_then(|s| s.tile(dz_max_level(40, 30), 0, 0, 1));
+            assert!(r.is_err(), "{w} × {h}");
+            let _ = std::fs::remove_file(&p);
+        }
+    }
+
+    #[test]
+    fn planes_of_different_bit_depths_are_an_error() {
+        let items = [
+            (item_stream(0, 0, 0, 40, 30, 1, 3, &[90; 1200]), vec![]),
+            (item_stream(1, 0, 0, 40, 30, 2, 4, &gray16(1200, 5000)), vec![]),
+        ];
+        let p = write_zvi("depths", &[], &items);
+        let e = ZviSource::open(p.to_str().unwrap()).and_then(|s| s.tile(dz_max_level(40, 30), 0, 0, 1)).err().unwrap();
+        assert!(e.contains("bit"), "{e}");
+        let _ = std::fs::remove_file(&p);
     }
 
     /// a sample as `tools/fetch-format-samples.py` stores it (test-data/formats/Zeiss__<name>), or in a
