@@ -320,4 +320,93 @@ mod tests {
         assert_eq!(mem.level_at_least(100), 1); // 151×89 is the smallest with a side ≥ 100
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    use super::super::fixtures::{ramp, window, TestDir};
+
+    /// Both kinds of canvas: writing is clipped at the edges, reading outside is an error.
+    #[test]
+    fn canvas_edges() {
+        let d = TestDir::new("pyr-canvas");
+        let img = ramp(7, 5, 9);
+        for mut c in [Canvas::mem(7, 5), Canvas::disk(&d.0.join("c.rgb"), 7, 5).unwrap()] {
+            assert_eq!(c.size(), (7, 5));
+            c.write_rect(0, 0, 7, 5, &[255; 105]).unwrap();
+            // 4 × 4 tiles, the last ones running over the edges; and tiles wholly outside
+            for (x, y) in [(4, 4), (0, 4), (4, 0), (0, 0), (8, 0), (0, 8), (7, 0), (0, 5)] {
+                c.write_rect(x, y, 4, 4, window(&img, x as i64, y as i64, 4, 4).as_raw()).unwrap();
+            }
+            assert!(c.crop(0, 0, 7, 5).unwrap() == img);
+            assert!(c.crop(2, 1, 5, 4).unwrap() == window(&img, 2, 1, 5, 4), "up to the last pixel");
+            assert!(c.crop(6, 4, 1, 1).unwrap() == window(&img, 6, 4, 1, 1));
+            for (x, y, w, h) in [(3, 0, 5, 1), (0, 2, 1, 4), (0, 0, 0, 1), (0, 0, 1, 0), (7, 0, 1, 1), (0, 5, 1, 1)] {
+                assert!(c.crop(x, y, w, h).is_err(), "{w} × {h} at {x}, {y}");
+            }
+            let mut row = [0; 21];
+            c.read_row(3, &mut row).unwrap();
+            assert_eq!(row, *window(&img, 0, 3, 7, 1).as_raw().as_slice());
+        }
+        assert_eq!(Canvas::mem(0, 0).size(), (1, 1));
+    }
+
+    /// 2 × 2 averages, rounded to nearest; an odd last column or row is averaged with itself.
+    #[test]
+    fn halving_by_hand() {
+        let mut out = [0u8; 6];
+        halve_rows(&[0, 10, 1, 1, 20, 1, 7, 8, 9], &[1, 30, 0, 0, 40, 1, 9, 9, 9], 3, &mut out);
+        // (0+1+1+0)/4 = 0.5 → 1; 100/4 = 25; 3/4 → 1; (7+9)/2 = 8; 8.5 → 9; 9
+        assert_eq!(out, [1, 25, 1, 8, 9, 9]);
+        let img = RgbImage::from_raw(3, 3, [0, 4, 9, 8, 12, 9, 100, 60, 20].iter().flat_map(|v| [*v; 3]).collect()).unwrap();
+        let d = TestDir::new("pyr-halve");
+        for disk in [None, Some(d.0.join("h.rgb"))] {
+            let h = halve(&Canvas::Mem(img.clone()), disk.as_deref()).unwrap();
+            assert_eq!(matches!(h, Canvas::Disk { .. }), disk.is_some());
+            let px: Vec<u8> = h.crop(0, 0, 2, 2).unwrap().pixels().map(|p| p.0[0]).collect();
+            assert_eq!(px, [6, 9, 80, 20]);
+        }
+    }
+
+    /// Large levels go to files, small ones stay in memory; a finished file is reused, one of the wrong
+    /// size is made again.
+    #[test]
+    fn levels_on_disk() {
+        let d = TestDir::new("pyr-disk");
+        let img = ramp(40, 24, 50);
+        let level0 = || {
+            let mut c = Canvas::disk(&d.0.join("L0.rgb"), 40, 24).unwrap();
+            c.write_rect(0, 0, 40, 24, img.as_raw()).unwrap();
+            c
+        };
+        let kinds = |p: &Pyramid| p.levels.iter().map(|l| (l.size(), matches!(l, Canvas::Disk { .. }))).collect::<Vec<_>>();
+        // level 2 has exactly 10 × 6 = 60 px: not below 60
+        let p = Pyramid::on_disk(level0(), &d.0, 60).unwrap();
+        assert_eq!(kinds(&p), [((40, 24), true), ((20, 12), true), ((10, 6), true), ((5, 3), false), ((3, 2), false), ((2, 1), false), ((1, 1), false)]);
+        let mut names: Vec<_> = std::fs::read_dir(&d.0).unwrap().flatten().map(|e| e.file_name().into_string().unwrap()).collect();
+        names.sort();
+        assert_eq!(names, ["L0.rgb", "L1.rgb", "L2.rgb"]);
+        drop(p);
+
+        let mark = RgbImage::from_pixel(20, 12, image::Rgb([1, 2, 3]));
+        std::fs::write(d.0.join("L1.rgb"), mark.as_raw()).unwrap();
+        std::fs::write(d.0.join("L2.rgb"), [0; 179]).unwrap();
+        let p = Pyramid::on_disk(level0(), &d.0, 60).unwrap();
+        assert!(p.crop(1, 0, 0, 20, 12).unwrap() == mark, "taken from the file");
+        assert_eq!(p.crop(2, 9, 5, 1, 1).unwrap().into_raw(), [1, 2, 3], "one byte short: made again");
+        assert!(p.crop(7, 0, 0, 1, 1).is_err());
+        assert!(Canvas::open_disk(&d.0.join("none"), 1, 1).is_err());
+    }
+
+    #[test]
+    fn choosing_a_level() {
+        let p = Pyramid::in_memory(ramp(40, 24, 0)).unwrap();
+        for (px, level) in [(100, 0), (41, 0), (40, 0), (21, 0), (20, 1), (11, 1), (10, 2), (1, 6)] {
+            assert_eq!(p.level_at_least(px), level, "{px} px");
+        }
+        let tall = Pyramid::in_memory(ramp(6, 40, 0)).unwrap();
+        assert_eq!(tall.level_at_least(20), 1);
+        assert_eq!(level_sizes(5, 1), [(5, 1), (3, 1), (2, 1), (1, 1)]);
+        assert_eq!(level_sizes(1, 3), [(1, 3), (1, 2), (1, 1)]);
+        assert_eq!(level_sizes(0, 0), [(1, 1)]);
+        assert_eq!(Pyramid::in_memory(ramp(1, 3, 0)).unwrap().levels.len(), 3);
+        assert_eq!(Pyramid::in_memory(ramp(3, 1, 0)).unwrap().levels.len(), 3);
+    }
 }
