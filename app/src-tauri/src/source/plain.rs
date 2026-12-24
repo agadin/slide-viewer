@@ -654,6 +654,7 @@ mod tests {
         assert_eq!(g, vec![255, 255, 255, 1, 1, 1]);
         let wz = samples_to_rgb(DecodingResult::U8(vec![0]), ColorType::Gray(8), 1, None, true).unwrap();
         assert_eq!(wz, vec![255, 255, 255]);
+        assert_eq!(samples_to_rgb(DecodingResult::U8(vec![100]), ColorType::Gray(8), 1, None, true).unwrap(), [155; 3]);
         let rgba = samples_to_rgb(DecodingResult::U8(vec![0, 0, 0, 0]), ColorType::RGBA(8), 1, None, false).unwrap();
         assert_eq!(rgba, vec![255, 255, 255]);
         let cm: Vec<u16> = vec![0, 0xFFFF, 0, 0x8000, 0, 0];
@@ -898,6 +899,17 @@ mod tests {
         assert_eq!(j(&[exif(&both, &[80_000, 0, 10_000, 1]), jfif(2, 20_000, 20_000)]), Some((0.5, 0.5)), "a zero denominator is skipped");
         assert_eq!(j(&[exif(&[(282, 4, 40_000), (296, 3, 3)], &[])]), Some((0.25, 0.25)), "a whole number");
         assert_eq!(j(&[exif(&[(282, 2, 40_000), (296, 3, 3)], &[])]), None, "text isn't a density");
+    }
+
+    /// A scale in a photo's header is used when it's opened.
+    #[test]
+    fn a_jpeg_opens_with_its_scale() {
+        let d = TestDir::new("plain-density");
+        let mut j = fixtures::jpeg(&fixtures::ramp(16, 8, 90));
+        let (at, _) = fixtures::segment(&j, 0xE0);
+        j[at + 11..at + 16].copy_from_slice(&[2, 0x4E, 0x20, 0x9C, 0x40]); // 20 000 and 40 000 per cm
+        let i = PlainSource::open(&d.file("a.jpg", &j)).unwrap().info;
+        assert_eq!((i.mpp_x, i.mpp_y, i.calibrated), (0.5, 0.25, true));
     }
 
     /// Photos taken sideways (EXIF orientation) are turned upright.

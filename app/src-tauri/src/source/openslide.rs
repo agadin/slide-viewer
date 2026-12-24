@@ -184,6 +184,9 @@ mod tests {
         assert_eq!(Crop::from_bounds(1000, 500, [Some(1.0), Some(2.0), None, Some(3.0)]), full);
         assert_eq!(Crop::from_bounds(1000, 500, [Some(2000.0), Some(0.0), Some(10.0), Some(10.0)]), full);
         assert_eq!(Crop::from_bounds(1000, 500, [Some(10.0), Some(20.0), Some(0.0), Some(10.0)]), full);
+        assert_eq!(Crop::from_bounds(1000, 500, [Some(10.0), Some(20.0), Some(10.0), Some(0.0)]), full);
+        assert_eq!(Crop::from_bounds(1000, 500, [Some(10.0), Some(600.0), Some(10.0), Some(10.0)]), full);
+        assert_eq!(Crop::from_bounds(1000, 500, [Some(10.0), Some(20.0), Some(1.0), Some(1.0)]), Crop { x: 10, y: 20, w: 1, h: 1 });
         // bounds running past level 0 are clamped
         assert_eq!(Crop::from_bounds(1000, 500, [Some(900.0), Some(-5.0), Some(500.0), Some(100.0)]), Crop { x: 900, y: 0, w: 100, h: 95 });
     }

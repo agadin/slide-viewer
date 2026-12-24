@@ -638,6 +638,18 @@ mod tests {
         assert!(plain(8192, 8193).is_none());
     }
 
+    /// Over 4 GB the offsets in the file no longer fit, so the planes would be read from the wrong places.
+    #[cfg(unix)] // a file with a hole takes no disk space there
+    #[test]
+    fn files_over_4_gb_are_left_alone() {
+        let d = TestDir::new("ndpi-4gb");
+        let p = d.file("big.ndpi", &tiff(&[ndpi_dir(&ramp(48, 32, 10), 40.0, 0, 3)]));
+        for (len, opens) in [(u32::MAX as u64, true), (1 << 32, false), (5 << 30, false)] {
+            std::fs::OpenOptions::new().write(true).open(&p).unwrap().set_len(len).unwrap();
+            assert_eq!(NdpiZStack::open(&p, 0, 0).unwrap().is_some(), opens, "{len} bytes");
+        }
+    }
+
     /// `set_area_average`: OpenSlide's in-between levels (2 ×, 4 ×, 8 ×) are averages of whole squares.
     #[test]
     fn area_average_levels() {
@@ -751,6 +763,11 @@ mod tests {
         // segments shorter than what they must hold
         for bad in [&[0xFF, 0xC0, 0, 5, 8, 0, 1][..], &[0xFF, 0xC0, 0, 8, 8, 0, 1, 0, 1, 3], &[0xFF, 0xDD, 0, 2], &[0xFF, 0xDD, 0, 3, 1], &[0xFF, 0xE0, 0, 0], &[0xFF, 0xE0, 0, 1]] {
             assert!(parse_jpeg_header(&[soi, bad, sos].concat()).is_err(), "{bad:?}");
+        }
+        // three components announced, with room for one or two and a bit
+        for n in 6..15u8 {
+            let bad = [&[0xFF, 0xC0, 0, n + 2, 8, 0, 1, 0, 1, 3][..], &vec![0x11; n as usize - 6]].concat();
+            assert_eq!(parse_jpeg_header(&[soi, &bad, sos].concat()).unwrap_err(), "bad JPEG frame header", "{n} bytes");
         }
     }
 

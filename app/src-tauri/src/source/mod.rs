@@ -764,6 +764,9 @@ mod tests {
         }
         assert_eq!(g.region(0, 0, 8192, 8193, 8192, 8193, 0).unwrap_err(), "region too large");
         assert_eq!(MAX_STITCH_PIXELS, 67_108_864);
+        // a slide that is a whole number of tiles: there is no next tile at its edge
+        let g = Grid::new(512, 768);
+        assert!(g.region(0, 0, 512, 768, 512, 768, 0).unwrap() == g.expect(10, 0, 0, 512, 768, 0));
     }
 
     #[test]
