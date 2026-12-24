@@ -395,9 +395,12 @@ pub fn scan_folder(dir: &str, ndpa_fallback_dir: &Path, progress: &dyn Fn(ScanPr
 
 // ---------------------------------------------------------------- thumbnails
 
-/// Cache key: path + size + mtime + requested size, so a replaced file gets a new thumbnail.
+/// Cache key: path + size + mtime + requested size, so a replaced file gets a new thumbnail. The version in front
+/// changes when the same file gives another picture: TIFFs are at 2 (white-is-0 greyscale used to be a negative).
 pub fn thumb_cache_key(path: &str, size: u64, modified_ms: u64, max_px: u32) -> String {
-    format!("{:016x}", files::stable_hash(&format!("v1|{path}|{size}|{modified_ms}|{max_px}")))
+    let lower = path.to_lowercase();
+    let v = if lower.ends_with(".tif") || lower.ends_with(".tiff") { "v2" } else { "v1" };
+    format!("{:016x}", files::stable_hash(&format!("{v}|{path}|{size}|{modified_ms}|{max_px}")))
 }
 
 /// Pick the thumbnail image: the associated "thumbnail" when there is one, else the whole slide
@@ -782,6 +785,12 @@ mod tests {
         assert_ne!(a, thumb_cache_key("/a/x.ndpi", 10, 6, 256));
         assert_ne!(a, thumb_cache_key("/a/x.ndpi", 10, 5, 128));
         assert_ne!(a, thumb_cache_key("/b/x.ndpi", 10, 5, 256));
+        // slides keep the thumbnails they have (the key of 0.1.6); TIFFs get new ones, because some were negatives
+        let old = |p: &str| format!("{:016x}", files::stable_hash(&format!("v1|{p}|10|5|256")));
+        assert_eq!(a, old("/a/x.ndpi"));
+        for tif in ["/a/x.tif", "/a/x.TIFF"] {
+            assert_ne!(thumb_cache_key(tif, 10, 5, 256), old(tif));
+        }
         assert_eq!(a.len(), 16);
     }
 
