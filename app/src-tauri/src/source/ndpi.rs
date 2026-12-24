@@ -793,7 +793,8 @@ mod tests {
         let f = File::open(&p).unwrap();
         assert_eq!(read_vec(&f, 6, 4).unwrap(), [7; 4]);
         assert!(read_vec(&f, 7, 4).is_err());
-        assert!(read_vec(&f, u64::MAX - 1, 4).is_err());
+        // refused by the length check itself, before allocating (the read would fail too, but later)
+        assert_eq!(read_vec(&f, u64::MAX - 1, 4).unwrap_err(), "unexpected end of file");
         let _ = std::fs::remove_file(&p);
     }
 
