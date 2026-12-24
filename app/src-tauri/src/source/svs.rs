@@ -363,36 +363,17 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    use super::super::fixtures::{decode, jpeg, long, max_diff, ramp, sample_svs, segment, set, short, tiff, window, Dir, TestDir, V};
+    use super::super::fixtures::{jpeg, long, max_diff, ramp, sample_svs, segment, set, short, tiff, tiled_dir, window, Dir, TestDir, V};
 
     const DESC: &str = "Aperio Image Library v11|AppMag = 20|MPP = 0.4990";
 
-    /// One tiled level (JPEG tiles of `tile` × `tile`), and its picture as the tiles decode to it.
-    fn level(img: &RgbImage, tile: u32) -> (Dir, RgbImage) {
-        let (across, down) = (img.width().div_ceil(tile), img.height().div_ceil(tile));
-        let tiles: Vec<_> = (0..across * down).map(|i| jpeg(&window(img, (i % across * tile) as i64, (i / across * tile) as i64, tile, tile))).collect();
-        let mut seen = RgbImage::new(img.width(), img.height());
-        tiles.iter().zip(0..).for_each(|(t, i)| image::imageops::overlay(&mut seen, &decode(t), (i % across * tile) as i64, (i / across * tile) as i64));
-        let d = vec![
-            (256, long(img.width())),
-            (257, long(img.height())),
-            (259, short(7)),
-            (262, short(6)),
-            (322, long(tile)),
-            (323, long(tile)),
-            (325, V::Long(tiles.iter().map(|t| t.len() as u32).collect())),
-            (324, V::Data(tiles)),
-        ];
-        (d, seen)
-    }
-
     /// 200 × 120 (red 40), 50 × 31 (red 120) and 25 × 15 (red 200), with a stripped thumbnail in between.
     fn slide() -> (Vec<Dir>, Vec<RgbImage>) {
-        let (mut full, a) = level(&ramp(200, 120, 40), 32);
+        let (mut full, a) = tiled_dir(&ramp(200, 120, 40), 32);
         full.push((270, V::Ascii(DESC.into())));
         let thumb = vec![(256, long(20)), (257, long(12)), (259, short(7)), (273, V::Data(vec![jpeg(&ramp(20, 12, 0))])), (279, long(9))];
-        let (mid, b) = level(&ramp(50, 31, 120), 16);
-        let (low, c) = level(&ramp(25, 15, 200), 16);
+        let (mid, b) = tiled_dir(&ramp(50, 31, 120), 16);
+        let (low, c) = tiled_dir(&ramp(25, 15, 200), 16);
         (vec![full, thumb, low, mid], vec![a, b, c])
     }
 
@@ -456,7 +437,7 @@ mod tests {
     fn kinds_of_tiles() {
         let d = TestDir::new("svs-tiles");
         let grey = RgbImage::from_fn(32, 32, |x, _| Rgb([x as u8 * 7; 3]));
-        let (mut dir, seen) = level(&grey, 16);
+        let (mut dir, seen) = tiled_dir(&grey, 16);
         dir.push((270, V::Ascii(DESC.into())));
         let whole = |dir: &Dir| open(&d, std::slice::from_ref(dir)).unwrap().region(0, 0, 32, 32, 32, 32).unwrap();
         assert!(whole(&dir) == seen);
@@ -557,9 +538,9 @@ mod tests {
     #[test]
     fn damaged_files_never_crash() {
         let d = TestDir::new("svs-damaged");
-        let (mut full, _) = level(&ramp(40, 24, 40), 32);
+        let (mut full, _) = tiled_dir(&ramp(40, 24, 40), 32);
         full.push((270, V::Ascii(DESC.into())));
-        let good = tiff(&[full, level(&ramp(10, 6, 90), 16).0]);
+        let good = tiff(&[full, tiled_dir(&ramp(10, 6, 90), 16).0]);
         let read = |bytes: &[u8]| {
             if let Ok(s) = SvsSource::open(&d.file("d.svs", bytes)) {
                 let _ = s.region(0, 0, 40, 24, 40, 24);

@@ -191,6 +191,25 @@ pub fn window(img: &RgbImage, x: i64, y: i64, w: u32, h: u32) -> RgbImage {
     })
 }
 
+/// One tiled level (JPEG tiles of `tile` × `tile`), and its picture as the tiles decode to it.
+pub fn tiled_dir(img: &RgbImage, tile: u32) -> (Dir, RgbImage) {
+    let (across, down) = (img.width().div_ceil(tile), img.height().div_ceil(tile));
+    let tiles: Vec<_> = (0..across * down).map(|i| jpeg(&window(img, (i % across * tile) as i64, (i / across * tile) as i64, tile, tile))).collect();
+    let mut seen = RgbImage::new(img.width(), img.height());
+    tiles.iter().zip(0..).for_each(|(t, i)| image::imageops::overlay(&mut seen, &decode(t), (i % across * tile) as i64, (i / across * tile) as i64));
+    let d = vec![
+        (256, long(img.width())),
+        (257, long(img.height())),
+        (259, short(7)),
+        (262, short(6)),
+        (322, long(tile)),
+        (323, long(tile)),
+        (325, V::Long(tiles.iter().map(|t| t.len() as u32).collect())),
+        (324, V::Data(tiles)),
+    ];
+    (d, seen)
+}
+
 /// Whether OpenSlide was fetched into this source tree (tools/fetch-openslide.sh; CI always does).
 /// Looks at the folders, not at the code that loads it, so a loading bug can't skip its own tests.
 pub fn has_openslide() -> bool {

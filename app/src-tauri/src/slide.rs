@@ -262,3 +262,86 @@ impl Slide {
         Ok(argb_to_rgb(&buf, w as u32, h as u32))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::source::fixtures::{has_openslide, jpeg, max_diff, decode, ndpi_dir, ramp, restart_jpeg, sample_svs, tiff, window, TestDir};
+
+    /// OpenSlide's pixels have their colour multiplied by the opacity already: what's missing is white.
+    #[test]
+    fn pixels_over_white() {
+        // opaque, clear, half clear (0x80 of white is missing 127), and a row below
+        let img = argb_to_rgb(&[0xFF010203, 0, 0x80402000, 0xFFFFFFFF, 0xFF000000, 0x80FFFFFF], 3, 2);
+        assert_eq!(img.into_raw(), [1, 2, 3, 255, 255, 255, 191, 159, 127, 255, 255, 255, 0, 0, 0, 255, 255, 255]);
+    }
+
+    /// Where the library is looked for: inside the installed app before anywhere else, then the source
+    /// tree, then the system.
+    #[test]
+    fn library_places() {
+        let v = candidate_lib_paths();
+        let name = if cfg!(target_os = "windows") { "libopenslide-1.dll" } else if cfg!(target_os = "macos") { "libopenslide.1.dylib" } else { "libopenslide.so.1" };
+        let at = |p: PathBuf| v.iter().position(|q| *q == p).unwrap_or_else(|| panic!("{} isn't tried: {v:?}", p.display()));
+        let exe = std::env::current_exe().unwrap();
+        let app = exe.parent().unwrap();
+        let dev = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let places = [app.join(name), app.join("../Frameworks").join(name), dev.join("frameworks").join(name), dev.join("lib").join(name), PathBuf::from(name)];
+        assert!(places.map(at).windows(2).all(|w| w[0] < w[1]), "{v:?}");
+        #[cfg(target_os = "macos")]
+        assert!(v.contains(&Path::new("/opt/homebrew/lib").join(name)));
+    }
+
+    #[test]
+    fn reads_a_small_slide() {
+        if !has_openslide() {
+            eprintln!("skipping: OpenSlide isn't fetched");
+            return;
+        }
+        let d = TestDir::new("slide");
+        let (full, small) = (ramp(360, 600, 60), ramp(90, 150, 160));
+        let file = d.file("a.ndpi", &tiff(&[ndpi_dir(&full, 40.0, 0, 15), ndpi_dir(&small, 10.0, 0, 0), ndpi_dir(&ramp(64, 32, 240), -1.0, 0, 0)]));
+        let s = Slide::open(&file).unwrap();
+        assert_eq!(s.levels[0], (360, 600, 1.0));
+        let quarter = s.levels.iter().position(|l| *l == (90, 150, 4.0)).unwrap_or_else(|| panic!("{:?}", s.levels));
+        // the level to read for a scale: the coarsest that is still fine enough
+        assert_eq!((s.best_level_for_downsample(1.0), s.best_level_for_downsample(4.0)), (0, quarter));
+        assert_eq!(s.best_level_for_downsample(1e9), s.levels.len() - 1);
+        assert_eq!(s.best_level_for_downsample(0.1), 0);
+
+        let full = decode(&restart_jpeg(&full, 15).0);
+        assert!(max_diff(&s.read_region(100, 200, 0, 40, 30).unwrap(), &window(&full, 100, 200, 40, 30)) <= 3);
+        // the corner is given in full-resolution pixels, the size in the level's
+        assert!(max_diff(&s.read_region(120, 200, quarter, 20, 10).unwrap(), &window(&decode(&jpeg(&small)), 30, 50, 20, 10)) <= 3);
+        for (w, h) in [(0, 5), (5, 0), (-5, 5), (5, -5), (-5, -5), (8192, 8193), (i64::MAX, 2)] {
+            assert!(s.read_region(0, 0, 0, w, h).is_err(), "{w} × {h}");
+        }
+
+        assert_eq!(s.property("openslide.vendor").as_deref(), Some("hamamatsu"));
+        assert_eq!(s.property("no.such.property"), None);
+        assert_eq!(s.property("openslide\0.vendor"), None);
+        assert_eq!(s.property_f64("hamamatsu.XOffsetFromSlideCentre"), Some(1_500_000.0));
+        assert_eq!(s.property_f64("openslide.vendor"), None, "not a number");
+
+        assert_eq!(s.associated_names(), ["macro"]);
+        assert!(max_diff(&s.read_associated("macro").unwrap(), &decode(&jpeg(&ramp(64, 32, 240)))) <= 3);
+        assert!(s.read_associated("label").unwrap_err().contains("label"));
+    }
+
+    #[test]
+    fn files_that_dont_open() {
+        if !has_openslide() {
+            eprintln!("skipping: OpenSlide isn't fetched");
+            return;
+        }
+        let d = TestDir::new("slide-bad");
+        let e = Slide::open(&d.file("notes.txt", b"plain text")).err().unwrap();
+        assert!(e.contains("Not a supported slide file"), "{e}");
+        assert!(Slide::open(d.0.join("missing.svs").to_str().unwrap()).is_err());
+        assert!(Slide::open("a\0b").is_err());
+        // recognised as Hamamatsu, but damaged: OpenSlide's own reason
+        let e = Slide::open(&d.file("cut.ndpi", &tiff(&[vec![(65420, crate::source::fixtures::long(1))]]))).err().unwrap();
+        assert!(!e.is_empty() && !e.contains("Not a supported"), "{e}");
+        assert_eq!(Slide::open(&sample_svs()).unwrap().levels[0], (2220, 2967, 1.0));
+    }
+}
