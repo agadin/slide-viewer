@@ -238,6 +238,8 @@ test("keys: focal planes and time points stop at both ends; playing goes round",
     st().setView({ z: 7, t: 5 });
     ok(runKeyAction({ kind: "plane", dir: 1 }), "Page Up");
     eq(view().z, 7, "at the top it stays");
+    ok(runKeyAction({ kind: "plane", dir: -1 }) && view().z === 6, "Page Down");
+    st().setView({ z: 7 });
     for (const want of [6, 5, 5]) {
       stepPlane(-1);
       eq(view().z, want, `down to ${want}`);
@@ -365,7 +367,7 @@ test("keys: X puts the focus on the slide, and then the arrows pan it", async ()
     await press(page, { key: "ArrowLeft" }, on.button);
     eq(d.opened, ["/r/c.ndpi", "/r/b.ndpi"], "with the focus on a button, ← still goes to the previous slide");
     on.button.focus();
-    await press(page, { key: "x" }, on.button);
+    eq(await press(page, { key: "x" }, on.button), "taken", "X");
     ok(!useAnnUi.getState().kbCursor && page.document.activeElement === on.button, "X again: off, and the focus stays");
   });
 });

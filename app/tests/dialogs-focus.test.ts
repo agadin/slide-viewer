@@ -95,7 +95,7 @@ const show = async (page: Page, o: Parameters<typeof setOpen>[0]) => {
 test("focus: a dialog takes the focus and gives it back", async () => {
   await inWindow(async (page) => {
     await show(page, { html: '<button id="a"></button><button id="b"></button>' });
-    eq(focused(page), "a", "the first control");
+    eq([focused(page), el(page, "dialog").hasAttribute("tabindex")], ["a", false], "the first control");
     await show(page, null);
     eq(focused(page), "opener", "back to the button that opened it");
     await show(page, { html: '<button id="a"></button><button id="b" data-autofocus></button>' });
@@ -124,8 +124,13 @@ test("focus: a dialog that has the focus already keeps it; one that is switched 
     eq([focused(page), page.timers()], ["other", 0], "enabled: false");
     await page.do(() => setOpen({ html: '<button id="a"></button>' }));
     await page.do(() => setOpen(null));
-    await page.tick(20);
-    eq(focused(page), "other", "opened and closed at once");
+    eq(page.timers(), 0, "opened and closed at once: nothing still waits to move the focus");
+    // the help panel is always there, and only switched on while it shows a page
+    await show(page, { html: '<button id="a"></button>', enabled: false });
+    await show(page, { html: '<button id="a"></button>', enabled: true });
+    eq(focused(page), "a", "switched on: takes the focus");
+    await show(page, { html: '<button id="a"></button>', enabled: false });
+    eq(focused(page), "other", "switched off: gives it back");
   });
 });
 
@@ -174,7 +179,9 @@ test("a11y: contrast as WCAG defines it", () => {
   eq(composite([200, 100, 0, 0.25], [0, 100, 200, 1]), [50, 100, 150, 1], "a quarter over the background");
   near(contrast("rgba(0,0,0,0.5)", "#fff"), contrast("rgb(127.5,127.5,127.5)", "#fff"), 1e-9, "see-through text");
   near(contrast("#fff", "rgba(0,0,0,0.5)", "#fff"), contrast("#fff", "rgb(127.5,127.5,127.5)"), 1e-9, "on see-through glass over white");
-  near(contrast("#fff", "rgba(0,0,0,0.5)", "rgba(255,255,255,0)", "#fff"), contrast("#fff", "rgb(127.5,127.5,127.5)"), 1e-9, "several layers, top one first");
+  near(contrast("#fff", "rgba(0,0,0,0.5)", "rgba(255,255,255,0)", "#fff"), contrast("#fff", "rgb(127.5,127.5,127.5)"), 1e-9, "a layer you can't see changes nothing");
+  // from the top: half black, half red, white: red over white is (255, 127.5, 127.5), black over that halves it
+  near(contrast("#fff", "rgba(0,0,0,0.5)", "rgba(255,0,0,0.5)", "#fff"), contrast("#fff", "rgb(127.5,63.75,63.75)"), 1e-9, "layers are given top first");
   near(contrast("nonsense", "#fff"), 21, 1e-9, "an unknown colour counts as black");
 });
 
@@ -189,7 +196,8 @@ test("a11y: colour names on both sides of their limits", () => {
   eq(names([65, 1, 0.5], [75, 1, 0.5], [155, 1, 0.5], [165, 1, 0.5], [195, 1, 0.5], [205, 1, 0.5], [250, 1, 0.5], [260, 1, 0.5], [285, 1, 0.5], [295, 1, 0.5]), ["yellow", "green", "green", "cyan", "cyan", "blue", "blue", "purple", "purple", "magenta"], "cool hues");
   eq(names([0, 1, 0.25], [30, 1, 0.25], [55, 1, 0.25], [120, 1, 0.25], [230, 1, 0.25]), ["dark red", "brown", "olive", "dark green", "navy"], "dark");
   eq(names([0, 1, 0.8], [0, 1, 0.7], [320, 1, 0.75], [320, 1, 0.65], [25, 0.6, 0.35], [25, 0.8, 0.35], [25, 0.6, 0.45]), ["pink", "red", "pink", "magenta", "brown", "orange", "orange"], "light, and brown");
-  eq(names([200, 0.1, 0.1], [200, 0.1, 0.2], [200, 0.1, 0.8], [200, 0.1, 0.9], [200, 0.25, 0.5], [200, 1, 0.97]), ["black", "grey", "grey", "white", "blue", "white"], "hardly any colour");
+  eq(names([200, 0.1, 0.1], [200, 0.1, 0.2], [200, 0.1, 0.8], [200, 0.1, 0.9], [200, 0.15, 0.5], [200, 0.25, 0.5], [200, 1, 0.97]), ["black", "grey", "grey", "white", "grey", "blue", "white"], "hardly any colour");
+  eq(names([165, 0.4, 0.5], [260, 0.4, 0.5], [350, 0.4, 0.5]), ["cyan", "purple", "red"], "a dull colour has the same hue");
 });
 
 // ---------------------------------------------------------------- settings → page
@@ -266,7 +274,7 @@ test("a11y: the page follows Preferences and the computer's settings while the a
 
 /** a touch screen on a fake clock; `menus` are the right-click menus asked for, `clicks` the clicks that got through */
 async function touching(
-  fn: (t: { page: Page; send: (type: string, p?: object, target?: Element) => void; menus: string[]; clicks: number[]; a: Element; b: Element; under: (e: Element | null) => void; off: () => void }) => Promise<void>,
+  fn: (t: { page: Page; send: (type: string, p?: object, target?: Element) => boolean; menus: string[]; clicks: number[]; a: Element; b: Element; under: (e: Element | null) => void; off: () => void }) => Promise<void>,
 ) {
   const clock = { t: 1_000_000 };
   const now = Date.now;
@@ -277,6 +285,7 @@ async function touching(
     let top: Element | null = null;
     (page.document as unknown as { elementFromPoint: unknown }).elementFromPoint = () => top;
     const menus: string[] = [], clicks: number[] = [];
+    root.addEventListener("contextmenu", (e) => void ok(e.cancelable, "(the app can keep the browser's own menu away)"));
     root.addEventListener("contextmenu", (e) => void menus.push(`${(e.target as Element).id} ${e.clientX},${e.clientY}`));
     root.addEventListener("click", () => void clicks.push(clock.t));
     const send = (type: string, p: object = {}, target = a) => {
@@ -284,6 +293,7 @@ async function touching(
       const e = new W.MouseEvent(type, { bubbles: true, cancelable: true, clientX, clientY });
       for (const [k, value] of Object.entries({ pointerType: "touch", pointerId: 1, isPrimary: true, ...rest })) Object.defineProperty(e, k, { value });
       target.dispatchEvent(e);
+      return e.defaultPrevented;
     };
     Date.now = () => clock.t;
     const off = installLongPress(page.document);
@@ -310,6 +320,23 @@ test("long press: half a second, on what is under the finger", async () => {
     send("pointerdown", { pointerType: "pen" });
     await page.tick(500);
     eq(menus[1], "b 40,50", "a pen too; the element that is there by then (the list was drawn again)");
+  });
+});
+
+test("long press: every press is timed on its own", async () => {
+  await touching(async ({ page, send, menus }) => {
+    for (const pointerType of ["touch", "pen"]) {
+      send("pointerdown", { pointerType });
+      await page.tick(300);
+      send("pointerup", { pointerType });
+      await page.tick(100);
+      send("pointerdown", { pointerType });
+      await page.tick(200);
+      eq(menus, [], `${pointerType}: a tap, then a press: the tap's time doesn't count`);
+      send("pointerup", { pointerType });
+      await page.tick(1000);
+      eq(menus, [], `${pointerType}: two taps are no press`);
+    }
   });
 });
 
@@ -342,6 +369,12 @@ test("long press: two fingers are a pinch, and one afterwards works again", asyn
     await page.tick(1000);
     eq(menus, [], "a finger that isn't the first one");
     send("pointercancel", second);
+    send("pointerdown", { isPrimary: undefined });
+    send("pointerdown", { pointerId: 2, isPrimary: undefined });
+    await page.tick(1000);
+    eq(menus, [], "a pinch, from a browser that doesn't say which finger was first");
+    send("pointerup");
+    send("pointerup", second);
     send("pointerdown");
     send("pointerup", { pointerType: "mouse" });
     send("pointerup", { pointerId: 7 });
@@ -358,7 +391,7 @@ test("long press: only the click right after it is swallowed", async () => {
     await page.tick(500);
     send("pointerup");
     await page.tick(100);
-    send("click");
+    ok(send("click"), "nor does it follow a link");
     eq(clicks.length, 1, "the click that ends the press doesn't close the menu");
     send("click");
     eq(clicks.length, 2, "the next tap picks from it");
@@ -373,9 +406,12 @@ test("long press: only the click right after it is swallowed", async () => {
     send("pointerdown");
     off();
     await page.tick(1000);
-    send("pointerup");
+    eq([menus.length, page.timers()], [0, 0], "switched off during a press");
+  });
+  await touching(async ({ page, send, menus, off }) => {
+    off();
     send("pointerdown");
     await page.tick(1000);
-    eq([menus.length, page.timers()], [0, 0], "switched off, also during a press");
+    eq([menus.length, page.timers()], [0, 0], "nothing listens any more");
   });
 });

@@ -41,6 +41,7 @@ test("settings: a change is saved, and is there again after a restart", () => {
   withStorage((saved) => {
     useSettings.getState().setSection("viewer", { animate: false });
     useSettings.getState().setSection("viewer", { rotateStep: 5 });
+    eq(mergeSettings(JSON.parse(saved.get(KEY) ?? "null")).viewer, { ...defaultSettings.viewer, animate: false, rotateStep: 5 }, "saved at once");
     useSettings.getState().setSection("browser", { lastFolder: "/course" });
     useSettings.getState().set({ collapsed: ["stain"] });
     const want = {
@@ -117,6 +118,8 @@ test("settings: a new install behaves as the help pages and SPEC.md say", () => 
   eq(filters.autoOnOpen, { levels: false, stain: false, normalize: false }, "a slide opens unchanged");
   eq([browser.reopenLastFolder, browser.reopenLastSlide, browser.hideOnPick, browser.hideOnOpenFile, browser.lastFolder], [true, true, false, false, null], "carries on where you were");
   eq([a11y.colourSampler, a11y.samplerHover, a11y.colorBlindSafe, a11y.singleKeysOnSlide], [false, false, false, false], "the colour sampler is off (exams)");
+  eq([a11y.highContrast, a11y.reduceMotion, a11y.textScale, a11y.annotationScale], ["system", "system", 1, 1], "contrast and motion follow the computer");
+  eq(viewer.snapshot, { scale: 2, annotations: true, scaleBar: true, title: true }, "a snapshot has everything on it");
 });
 
 test("settings: key names", () => {

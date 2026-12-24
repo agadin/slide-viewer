@@ -86,7 +86,7 @@ test("announce: units, numbers and colours in words", () => {
   eq(spokenUnits("⌀ 3mm · 7px"), "diameter 3 millimetres, 7 pixels", "without a space");
   eq([spokenMag(100.4), spokenMag(12.345), spokenMag(0.123), spokenMag(0), spokenMag(-1), spokenMag(NaN)], ["100 times", "12.3 times", "0.12 times", "", "", ""], "only as precise as is useful");
   const plain = { calibrated: false };
-  eq([spokenZoom(plain, 5, 0.5), spokenZoom(plain, null, 30), spokenZoom(plain, 5, null), spokenZoom({ calibrated: true }, null, 1)], ["zoom 200 percent", "zoom 3.3 percent", "", ""], "zoom");
+  eq([spokenZoom(plain, 5, 0.5), spokenZoom(plain, null, 30), spokenZoom(plain, null, 3), spokenZoom(plain, 5, null), spokenZoom({ calibrated: true }, null, 1)], ["zoom 200 percent", "zoom 3.3 percent", "zoom 33 percent", "", ""], "zoom");
   eq(slideFacts(info()), "1,234,567 by 800 pixels, 0.25 micrometres per pixel", "one plane, time point and image: not worth a word");
   const two = { zPlanes: [0, 1], timePoints: [0, 1], series: ["a", "b"], seriesIndex: 0 } as never;
   eq(slideFacts(info(two)), "1,234,567 by 800 pixels, 0.25 micrometres per pixel, 2 focal planes, 2 time points, image 1 of 2", "all of them");
@@ -102,6 +102,7 @@ test("announce: annotation names", () => {
   eq(describeAnnotation(ann("  Q1 ")), "“Q1”, pin, green", "without a position");
   eq([describeAnnotation(ann("a"), { index: 0 }), describeAnnotation(ann("a"), { total: 3 })], ["“a”, pin, green", "“a”, pin, green"], "both are needed for a position");
   eq(annotationRowName({ title: " ", kind: "pin", color: "#ff0000" }, null, { index: 0 }), "Untitled, Pin, red", "row without a title");
+  eq(annotationRowName({ title: "a", kind: "pin", color: "#ff0000" }, null, { total: 2 }), "a, Pin, red", "a total alone says nothing");
   eq(annotationRowName({ title: "a", kind: "pin", color: "#ff0000" }, null, { hidden: true, duplicate: true, index: 0, total: 2 }), "a, Pin, red, hidden, title used more than once, 1 of 2", "everything");
 });
 
@@ -123,8 +124,8 @@ test("announce: several changes at once", () => {
 test("announce: planes, times and tree positions", () => {
   const z = { zPlanes: [{ index: 4, offsetNm: null, label: "" }, { index: 5, offsetNm: 500, label: "Top" }] } as never;
   eq([planeMessage(z, 4), planeMessage(z, 5), planeMessage(z, 0)], ["Focal plane 1 of 2.", "Focal plane 2 of 2, Top.", ""], "planes");
-  const t = { timePoints: ["1 h 01 min", "1 min 1 s", "0.5 s"].map((label, index) => ({ index, seconds: 0, label })) } as never;
-  eq([0, 1, 2, 9].map((i) => timeMessage(t, i)), ["Time point 1 of 3, 1 hour 1 minute.", "Time point 2 of 3, 1 minute 1 second.", "Time point 3 of 3, 0.5 seconds.", ""], "times");
+  const t = { timePoints: ["1 h 01 min", "1 min 1 s", "0.5 s", "11 h 11 min", "11 s", "T 12"].map((label, index) => ({ index, seconds: 0, label })) } as never;
+  eq([0, 1, 2, 3, 4, 5, 9].map((i) => timeMessage(t, i)), ["Time point 1 of 6, 1 hour 1 minute.", "Time point 2 of 6, 1 minute 1 second.", "Time point 3 of 6, 0.5 seconds.", "Time point 4 of 6, 11 hours 11 minutes.", "Time point 5 of 6, 11 seconds.", "Time point 6 of 6.", ""], "times");
   const p = treePositions([{ key: "deep", depth: 2 }, { key: "a", depth: 0 }, { key: "a1", depth: 1 }, { key: "b", depth: 0 }, { key: "b1", depth: 1 }, { key: "b2", depth: 1 }, { key: "low", depth: -1 }]);
   eq(["deep", "a", "a1", "b", "b1", "b2", "low"].map((k) => Object.values(p.get(k)!)), [[3, 1, 1], [1, 3, 1], [2, 1, 1], [1, 3, 2], [2, 2, 1], [2, 2, 2], [1, 3, 3]], "level, how many, which one");
 });
@@ -203,8 +204,14 @@ test("announce: going through slides quickly: only the last one is summed up", a
     eq(heard(), ["Opening c.ndpi…"], "closed again: no summary");
     await page.do(() => st().setSlide({ path: "/r/d.ndpi", loading: true }));
     await page.do(() => st().setSlide({ loading: false, error: "damaged" }));
+    eq(heard(), ["Opening d.ndpi…", "! Could not open the slide: damaged"], "a slide that doesn't open: said at once");
     await page.do(() => st().setSlide({ loading: false }));
-    eq(heard(), ["Opening d.ndpi…", "! Could not open the slide: damaged"], "a slide that doesn't open: said once, at once");
+    eq(heard(), [], "and once");
+    await open(page, "/r/a.ndpi");
+    await page.tick(500);
+    await open(page, "/r/a.ndpi");
+    await page.tick(5000);
+    eq(heard().filter((m) => m.startsWith("Opened")).length, 1, "the same slide opened twice in a row: one summary");
   });
 });
 
@@ -320,9 +327,10 @@ test("announce: stain analysis, notices and the overview map", async () => {
     await auto({ stainType: "he" });
     eq(heard(), ["! Analysis failed: no memory"], "a failure, once");
     await page.do(() => useAnnUi.setState({ notice: "Saved in the app's folder", loadError: "Can't read the file" }));
+    eq(heard(), ["Saved in the app's folder", "! Can't read the file"], "notices");
     await page.do(() => useAnnUi.setState({ hidden: ["x"] }));
     await page.do(() => useAnnUi.setState({ notice: null, loadError: null }));
-    eq(heard(), ["Saved in the app's folder", "! Can't read the file"], "notices, once");
+    eq(heard(), [], "once");
   });
 });
 
@@ -346,10 +354,7 @@ test("announce: going back to a slide doesn't announce its stain, or a failed an
 test("announce: nothing is said, or waits, once the window is gone", async () => {
   await listening(async (page, heard) => {
     await opened(page, heard);
-    await page.do(() => {
-      st().setView({ magnification: 40, rotation: 90 });
-      st().setSlide({ openNonce: st().slide.openNonce + 1 });
-    });
+    await page.do(() => st().setView({ magnification: 40, rotation: 90 }));
     await page.unmount();
     eq(page.timers(), 0, "no timers");
     st().commit([ann("x")]);
@@ -357,5 +362,10 @@ test("announce: nothing is said, or waits, once the window is gone", async () =>
     useSettings.getState().setSection("viewer", { showNavigator: !useSettings.getState().s.viewer.showNavigator });
     await page.tick(5000);
     eq(heard(), [], "silence");
+  });
+  await listening(async (page) => {
+    await open(page);
+    await page.unmount();
+    eq(page.timers(), 0, "nor for the summary of a slide that was just opened");
   });
 });

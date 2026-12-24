@@ -280,10 +280,13 @@ test("browser: a scan shows its progress, and a late one never replaces a newer 
   const listeners = new Set<(p: P) => void>();
   const events: string[] = [];
   const tell = (p: P) => listeners.forEach((f) => f(p));
+  let there = true;
   const done = new Map<string, { ok: (r: ScanResult) => void; fail: (e: unknown) => void }>();
   const settle = () => new Promise((r) => setTimeout(r, 0));
   await atDesk(
     {
+      can: { ...platform.can, openFolder: true },
+      pathExists: async () => there,
       listen: (async (name: string, cb: (p: P) => void) => (events.push(name), listeners.add(cb), () => void listeners.delete(cb))) as unknown as typeof platform.listen,
       scanFolder: (dir) => new Promise((ok, fail) => done.set(dir, { ok, fail })),
     },
@@ -308,6 +311,7 @@ test("browser: a scan shows its progress, and a late one never replaces a newer 
 
       const again = rescan();
       await settle();
+      const slow = done.get("/c")!;
       eq([b().scan?.entries.length, b().scanning], [2, true], "a rescan keeps the list on screen");
       const newer = rescan();
       await settle();
@@ -315,6 +319,9 @@ test("browser: a scan shows its progress, and a late one never replaces a newer 
       last.ok(result("/c", E("", "3.ndpi")));
       await newer;
       eq(b().scan?.entries.map((x) => x.name), ["3.ndpi"], "the newest scan counts");
+      slow.ok(result("/c", E("", "2.ndpi")));
+      await again;
+      eq(b().scan?.entries.map((x) => x.name), ["3.ndpi"], "also when an older one of the same folder ends after it");
       const d = openFolder("/d");
       await settle();
       const e = openFolder("/e");
@@ -326,8 +333,14 @@ test("browser: a scan shows its progress, and a late one never replaces a newer 
       await e;
       eq([b().error, b().scanning, b().progress], ["no such folder", false, null], "its own does");
       ok(events.every((x) => x === "scan-progress"), "the event scan.rs sends");
-      void again; // superseded: its scan never ends here
-      eq(listeners.size, 1, "every finished scan stopped listening");
+      const f = openFolder("/f");
+      await settle();
+      there = false;
+      await openFolder("/usb", { restoring: true });
+      done.get("/f")!.ok(result("/f", E("", "f.ndpi")));
+      await f;
+      eq([b().root, b().scan], ["/usb", null], "nor under the name of a folder that isn't there");
+      eq(listeners.size, 0, "every finished scan stopped listening");
     },
   );
 });
@@ -390,7 +403,7 @@ test("browser: stepping at the ends says where you are", async () => {
     useStore.getState().setBrowser({ scan: result("/root", E("", "1.ndpi"), E("", "2.ndpi")) });
     useStore.getState().setSlide({ path: "/root/1.ndpi" });
     stepSlide(-1);
-    eq([opened, useStore.getState().ui.toast?.text], [[], "That was the first slide in the folder."], "at the first");
+    eq([opened, useStore.getState().ui.toast], [[], { text: "That was the first slide in the folder.", kind: "info" }], "at the first");
     stepSlide(1);
     stepSlide(1);
     eq([opened, useStore.getState().ui.toast?.text], [["/root/2.ndpi"], "That was the last slide in the folder."], "at the last");
@@ -401,8 +414,10 @@ test("browser: a save updates only its own slide's badge", async () => {
   await atDesk({}, async () => {
     noteAnnotationsSaved("/root/1.ndpi", "/root/1.ndpi.ndpa", 1); // no folder open: nothing to update, no crash
     useStore.getState().setBrowser({ scan: { ...result("/root", E("", "1.ndpi"), E("", "2.ndpi")), errors: ["x"] } });
+    const before = b().scan!.entries;
     noteAnnotationsSaved("/root/1.ndpi", "/root/1.ndpi.ndpa", 1);
     noteAnnotationsSaved("/root/1.ndpi", null, 2);
+    eq([before === b().scan!.entries, before[0].annotationPath], [false, null], "a new list, so the sidebar draws it again");
     const [one, two] = b().scan!.entries;
     eq([one.annotationPath, one.annotationCount, one.size], ["/root/1.ndpi.ndpa", 2, 1000], "the count changes; where the file is stays known");
     eq([two.annotationPath, two.annotationCount ?? null, b().scan!.errors], [null, null, ["x"]], "the rest is untouched");
