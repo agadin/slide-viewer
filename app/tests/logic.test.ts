@@ -7,6 +7,7 @@ import "./foundation.test";
 import "./annotations.test";
 import "./annotation-model.test";
 import "./filters.test";
+import "./filter-auto.test";
 import "./browser.test";
 import "./viewer.test";
 import "./formats.test";

@@ -11,7 +11,10 @@ import { modeForAnalysis, presetForAnalysis } from "./presets";
 
 export const OVERVIEW_PX = 2048;
 
-let inflight: { path: string; z: number; p: Promise<StainAnalysis> } | null = null;
+let inflight: { id: number; path: string; z: number; p: Promise<StainAnalysis> } | null = null;
+
+/** not shown to the student (see `guarded`) */
+const CHANGED = "The slide changed while it was being analysed";
 
 const toast = (text: string, kind: "info" | "error" = "info") => useStore.getState().setUi({ toast: { text, kind } });
 
@@ -23,10 +26,15 @@ export async function ensureAnalysis(force = false): Promise<StainAnalysis> {
   if (!info || !path) throw new Error("No slide is open");
   if (st.filters.analysis && !force) return st.filters.analysis;
   const z = planeKey(st.view.z, st.view.t);
-  if (inflight && inflight.path === path && inflight.z === z && !force) return inflight.p;
+  // another slide, or another image of the same file (each has its own backend id)
+  const changed = () => {
+    const s = useStore.getState().slide;
+    return s.path !== path || (!!s.info && s.info.id !== info.id);
+  };
+  if (inflight && inflight.id === info.id && inflight.path === path && inflight.z === z && !force) return inflight.p;
   const setAuto = (patch: Partial<typeof st.filters.auto>) => {
     const s = useStore.getState();
-    if (s.slide.path === path) s.setFilters({ auto: { ...s.filters.auto, ...patch } });
+    if (!changed()) s.setFilters({ auto: { ...s.filters.auto, ...patch } });
   };
   setAuto({ status: "running", error: null });
   const p = (async () => {
@@ -37,14 +45,14 @@ export async function ensureAnalysis(force = false): Promise<StainAnalysis> {
     await new Promise((r) => setTimeout(r, 0));
     return analyseRgba(bytes, width, height);
   })();
-  inflight = { path, z, p };
+  inflight = { id: info.id, path, z, p };
   try {
     const a = await p;
-    const s = useStore.getState();
-    if (s.slide.path !== path) throw new Error("The slide changed while it was being analysed");
-    s.setFilters({ analysis: a, auto: { status: "done", error: null, stainType: a.stainType, confidence: a.confidence, vectors: a.vectors } });
+    if (changed()) throw new Error(CHANGED);
+    useStore.getState().setFilters({ analysis: a, auto: { status: "done", error: null, stainType: a.stainType, confidence: a.confidence, vectors: a.vectors } });
     return a;
   } catch (e) {
+    if (changed()) throw new Error(CHANGED); // whatever went wrong (its slide may be closed by now) is about the old slide
     setAuto({ status: "error", error: String(e instanceof Error ? e.message : e) });
     throw e;
   } finally {
@@ -57,7 +65,7 @@ async function guarded<T>(what: string, fn: () => Promise<T>): Promise<T | undef
     return await fn();
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
-    if (!/slide changed/.test(msg)) toast(`${what} failed: ${msg}`, "error");
+    if (msg !== CHANGED) toast(`${what} failed: ${msg}`, "error");
     return undefined;
   }
 }
