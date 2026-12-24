@@ -1024,6 +1024,10 @@ mod tests {
         assert_eq!(t.iter().map(|p| (p.tile, p.x, p.y)).collect::<Vec<_>>(), vec![(0, 0, 0), (1, 100, 0), (2, 0, 50)]);
         assert!(layout_tiles(&stage, None).is_err());
         assert_eq!(layout_tiles(&stage[..1], None).unwrap()[0].x, 0);
+        // each axis goes by its own pixel size
+        let two = [(0, 10, 10, Some((0.0, 0.0))), (1, 10, 10, Some((10.0, 10.0)))];
+        let t = layout_tiles(&two, Some((0.05, 0.1))).unwrap();
+        assert_eq!((t[1].x, t[1].y), (200, 100));
     }
 
     /// Write a tiny two-channel, two-plane ZVI and open it end to end.
