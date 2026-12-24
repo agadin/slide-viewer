@@ -8,6 +8,7 @@ import "./annotations.test";
 import "./annotation-model.test";
 import "./store.test";
 import "./filters.test";
+import "./filter-math.test";
 import "./filter-auto.test";
 import "./browser.test";
 import "./viewer.test";
