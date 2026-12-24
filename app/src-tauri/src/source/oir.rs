@@ -180,7 +180,8 @@ pub fn parse_axes(prefix: &str) -> (u32, u32, u32) {
         while j < b.len() && b[j].is_ascii_digit() {
             j += 1;
         }
-        let v: u32 = head[i + 1..j].parse().unwrap_or(0);
+        // (None inside a character that isn't ASCII, which only damaged text has)
+        let v: u32 = head.get(i + 1..j).and_then(|d| d.parse().ok()).unwrap_or(0);
         match letter {
             b't' => t = v,
             b'l' => l = v,
@@ -538,13 +539,16 @@ pub fn read_blocks(f: &File, file_index: usize, with_meta: bool) -> Result<Block
     while i < offsets.len() {
         let off = offsets[i];
         i += 1;
-        if off + 8 > end {
+        if off.checked_add(8).is_none_or(|e| e > end) {
             continue;
         }
         let bh = read_vec(f, off, 8)?;
         let (len, typ) = (u32_at(&bh, 0).unwrap() as u64, u32_at(&bh, 4).unwrap());
         match typ {
             BLOCK_UID => {
+                if len > end - off - 8 {
+                    continue;
+                }
                 let m = read_vec(f, off + 8, 12.min(len as usize))?;
                 let Some(ulen) = u32_at(&m, 8) else { continue };
                 if ulen as u64 + 12 > len {
@@ -553,7 +557,7 @@ pub fn read_blocks(f: &File, file_index: usize, with_meta: bool) -> Result<Block
                 let uid = String::from_utf8_lossy(&read_vec(f, off + 20, ulen as usize)?).to_string();
                 // the paired pixel block is next in the index
                 let Some(&poff) = offsets.get(i) else { continue };
-                if poff + 8 > end {
+                if poff.checked_add(8).is_none_or(|e| e > end) {
                     continue;
                 }
                 let ph = read_vec(f, poff, 8)?;
@@ -693,7 +697,7 @@ impl OirSource {
 
         // frame geometry
         let frame = frames.iter().find(|f| f.width > 0 && f.height > 0).cloned().unwrap_or_default();
-        let (width, height) = if frame.width > 0 { (frame.width, frame.height) } else { meta.size.ok_or_else(|| format!("{path}: no image size"))? };
+        let (width, height) = if frame.width > 0 { (frame.width, frame.height) } else { meta.size.filter(|(w, h)| *w > 0 && *h > 0).ok_or_else(|| format!("{path}: no image size"))? };
         let depth = if frame.depth > 0 { frame.depth } else { 2 };
         if depth != 1 && depth != 2 {
             return Err(format!("{path}: {}-byte OIR samples are not supported", depth));
@@ -1380,6 +1384,49 @@ pub(crate) mod tests {
         std::fs::write(dir.join("junk.oir"), b"not an oir").unwrap();
         let e = OirSource::open(dir.join("junk.oir").to_str().unwrap()).err().unwrap();
         assert!(e.contains("not an Olympus OIR"), "{e}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // ---- damaged files
+
+    #[test]
+    fn unreadable_uid_text_is_not_fatal() {
+        // a damaged UID: bytes that aren't text become U+FFFD, three bytes each
+        assert_eq!(parse_axes("\u{FFFD}\u{FFFD}z003t001"), (1, 0, 3));
+        assert_eq!(parse_axes("zé2"), (0, 0, 0));
+        let u = parse_uid(&format!("z0\u{FFFD}3_0_1_{G1}_2")).unwrap();
+        assert_eq!((u.guid.as_str(), u.chunk), (G1, 2));
+    }
+
+    #[test]
+    fn zero_sized_image_is_an_error() {
+        let dir = tmp("zero");
+        for (w, h) in [(0, 0), (0, 8), (8, 0)] {
+            let mut wr = Writer::new();
+            wr.metadata(&[(None, image_props(&[(G1, "CH1", None)], w, h, 0.25, 0.5))]);
+            wr.plane("z001t001", G1, &[0; 16], 16);
+            let p = dir.join("z.oir");
+            std::fs::write(&p, wr.finish()).unwrap();
+            let e = OirSource::open(p.to_str().unwrap()).err().unwrap_or_else(|| panic!("{w} × {h} opened"));
+            assert!(e.contains("size"), "{e}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn block_index_with_absurd_offsets() {
+        let mut wr = Writer::new();
+        wr.frame(&frame_props("z001t001_0_1", 8, 8, 0.0));
+        let mut b = wr.finish();
+        let index = u64_at(&b, 40).unwrap() as usize;
+        // the declared size and the second offset at the top of the 64-bit range
+        b[32..40].copy_from_slice(&u64::MAX.to_le_bytes());
+        b[index + 12..index + 20].copy_from_slice(&(u64::MAX - 3).to_le_bytes());
+        let dir = tmp("idx");
+        let p = dir.join("i.oir");
+        std::fs::write(&p, &b).unwrap();
+        let r = read_blocks(&File::open(&p).unwrap(), 0, true).unwrap();
+        assert_eq!(r.frames.len(), 1, "the readable block is kept");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
