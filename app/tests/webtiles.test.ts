@@ -42,6 +42,7 @@ test("web slides: a sparse info.json is filled in", () => {
   eq(toSlideInfo(1, "/p", { ...w, zPlanes: [z(4)] }).zPlanes, [{ index: 0, offsetNm: 40, label: "p4" }], "the only plane is number 0 here");
   const o = toSlideInfo(1, "/p", { ...w, xOffsetNm: 12, yOffsetNm: -5, vendor: "v" });
   eq([o.xOffsetNm, o.yOffsetNm, o.vendor], [12, -5, "v"], "offsets kept: annotations depend on them");
+  eq(toSlideInfo(1, "/p", { ...w, levels: [{ width: 5, height: 6, downsample: 1 }] }).levels, [{ width: 5, height: 6, downsample: 1 }], "levels");
 });
 
 // ---------------------------------------------------------------- tiles
@@ -58,6 +59,7 @@ test("web tiles: which tiles a view needs, and where they go", () => {
   const p = plan(500, 512, 512, 512, 512, 512);
   eq([p.level, p.width, p.height, p.tiles], [12, 512, 512, [{ x: 0, y: 1, px: -500, py: 0 }, { x: 1, y: 1, px: 12, py: 0 }]], "1:1: two tiles across; not the row above or below");
   eq(plan(0, 0, 2048, 1024, 512, 256).level, 10, "a quarter of the size: two levels down");
+  eq(plan(0, 0, 1024, 1024, 256, 256).tiles, [{ x: 0, y: 0, px: 0, py: 0 }], "at a quarter size: only the tile in view");
   eq([plan(0, 0, 1023, 1023, 512, 512).level, plan(0, 0, 1024, 1024, 512, 512).level], [12, 11], "never a level coarser than the picture asked for");
   eq(plan(0, 0, 2048, 512, 512, 512).level, 12, "judged by the side shrunk least");
   eq(plan(0, 0, 100, 100, 400, 400).level, 12, "enlarged: full size");
@@ -207,14 +209,18 @@ test("thumbs: a row used for another slide never shows the slide before's pictur
     await show(entry("c"));
     await finish("c", true);
     eq(shown!, { url: null, error: "Error: damaged" }, "one that fails says so");
+    await show(entry("d"));
+    await show(entry("e"));
+    await finish("d", true);
+    eq(shown!.error, null, "an error arriving late isn't put on the next slide");
     await show(entry("a"));
     await show(entry("c"));
-    eq([shown!.error, asked.length], ["Error: damaged", 3], "and isn't tried again on every scroll");
+    eq([shown!.error, asked.length], ["Error: damaged", 5], "and isn't tried again on every scroll");
     clearThumbFailures();
     await show(null);
     eq(shown!, { url: null, error: null }, "an empty row");
     await show(entry("c"));
-    eq(asked.length, 4, "after Refresh it is");
+    eq(asked.length, 6, "after Refresh it is");
     await finish("c");
     eq(shown!.url, "blob:3", "and shown");
     ok(new Set([thumbKey({ path: "/a", size: 1, modifiedMs: 1 }), thumbKey({ path: "/a", size: 2, modifiedMs: 1 }), thumbKey({ path: "/b", size: 1, modifiedMs: 1 })]).size === 3, "another file, or another size, is another picture");

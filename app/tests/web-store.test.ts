@@ -245,3 +245,22 @@ test("web visits: an unreadable time counts as no visit", async () => {
   await store.set(LAST_VISIT_KEY, "soon");
   eq(await web.lastVisit(), null, "unreadable");
 });
+
+test("web page: full screen on and off, and links open in a new tab without a hold on this one", async () => {
+  const g = globalThis as unknown as Record<string, unknown>, doc = g.document, { open } = window;
+  const log: string[] = [];
+  const d = { fullscreenElement: null as unknown, documentElement: { requestFullscreen: async () => void (log.push("on"), (d.fullscreenElement = {})) }, exitFullscreen: async () => void (log.push("off"), (d.fullscreenElement = null)) };
+  g.document = d;
+  window.open = ((...a: string[]) => (log.push(a.join(" ")), null)) as typeof window.open;
+  try {
+    const { web } = world();
+    for (const on of [false, true, true, false, false]) await web.setFullscreen(on);
+    eq(log.splice(0), ["on", "off"], "asked only when it changes something");
+    await web.openExternal("https://x.org");
+    eq(log, ["https://x.org _blank noopener"], "a link");
+  } finally {
+    window.open = open;
+    if (doc) g.document = doc;
+    else delete g.document;
+  }
+});

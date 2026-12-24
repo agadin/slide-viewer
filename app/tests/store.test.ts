@@ -75,6 +75,11 @@ test("undo: steps back and forward one at a time, and a new edit drops what was 
     eq([ids(), st().annotations.save], [["0"], "dirty"], "one step forward, saved again too");
     st().redo();
     eq(ids(), ["0", "1"], "and another");
+    st().undo();
+    st().undo();
+    eq(ids(), [], "undone again, both");
+    st().redo();
+    st().redo();
     st().commit([pin("new")]);
     st().redo();
     eq(ids(), ["new"], "after a new edit there is nothing to redo");

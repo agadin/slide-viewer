@@ -1,6 +1,7 @@
 // What a student does with annotations (lib/annotations.ts): what a click hits, what is measured, what one
 // Undo takes back, links from the description, and what is painted where (screen and snapshot).
 // The screen is a plain scale of 0.01 px per nm, so expected positions are simple arithmetic.
+import { JSDOM } from "jsdom";
 import { eq, near, ok, test } from "./harness";
 import {
   addAnnotation,
@@ -35,6 +36,9 @@ import { MARKERS, useSettings } from "../src/lib/settings";
 import { useStore } from "../src/lib/store";
 import type { Annotation, AnnotationKind } from "../src/lib/types";
 import type { ViewerCoords } from "../src/lib/viewerContext";
+
+// the app's serializer is the browser's; under Node use jsdom's
+(globalThis as { XMLSerializer?: unknown }).XMLSerializer ??= new JSDOM("").window.XMLSerializer;
 
 type P = { x: number; y: number };
 const coords = {
@@ -106,6 +110,8 @@ test("hit testing: the notch of a U-shaped outline is outside it", () => {
   eq(hit([u], 250, 200), [u.id, "inside"], "right arm");
   eq(hit([u], 150, 50), [u.id, "inside"], "the bottom of the U");
   eq(hit([u], 350, 200), null, "beside it");
+  const slope = mk("freehand", at([100, 100], [500, 300], [100, 500])); // a triangle pointing right
+  eq([hit([slope], 200, 250), hit([slope], 200, 130), hit([slope], 400, 280), hit([slope], 400, 200), hit([slope], 450, 400)], [[slope.id, "inside"], null, [slope.id, "inside"], null, null], "slanted sides: inside and outside of them");
 });
 
 test("hit testing: which annotation wins where several overlap", () => {
@@ -127,6 +133,9 @@ test("hit testing: pins are caught by the head and the needle", () => {
   eq(hit([pin], 122, 87.6), [pin.id, "edge"], "right side of the head");
   eq(hit([pin], 122.5, 87.6), null, "just past it");
   eq([hit([pin], 100, 106), hit([pin], 100, 107)], [[pin.id, "edge"], null], "6 px below the tip, not 7");
+  // a flag of size 20: the middle of its cloth is at (106.2, 83.2)
+  const flag = mk("pin", at([100, 100]), { pinStyle: "flag" });
+  eq([hit([flag], 118, 83), hit([flag], 100, 95), hit([flag], 120, 83)], [[flag.id, "edge"], [flag.id, "edge"], null], "a flag: its cloth and its pole");
   const s = useSettings.getState();
   const a11y = s.s.a11y;
   s.setSection("a11y", { annotationScale: 2 });
@@ -314,6 +323,11 @@ test("painting: shapes are drawn over the structure they mark, in their colour",
   eq(paint([mk("circle", at([60, 70]), { radiusNm: 5000 })]).lines(LIME)[0].path, [[60, 70, 50]], "circle: centre and radius");
   const ruler = paint([mk("ruler", at([100, 100], [300, 100]))]).lines(LIME);
   eq(ruler.map((x) => x.path), [[[100, 100], [300, 100]], [[100, 106], [100, 94], [300, 106], [300, 94]]], "ruler: its line, and a 12 px tick across each end");
+  const down = paint([mk("ruler", at([100, 100], [100, 300]))]).lines(LIME)[1].path;
+  eq(down.map((p) => p[1]), [100, 100, 300, 300], "a vertical ruler: level ticks at its ends");
+  eq(down.map((p) => p[0]).sort(), [106, 106, 94, 94], "…6 px to each side");
+  const pair = paint([mk("circle", at([10, 10]), { radiusNm: 500 }), mk("circle", at([90, 90]), { radiusNm: 700 })]).lines(LIME);
+  eq(pair.map((x) => x.path), [[[10, 10, 5]], [[90, 90, 7]]], "two shapes: each drawn once, not joined");
   eq(paint([mk("freehand", at([5, 6]))]).ops[0].path, [[5, 6, 4]], "a one-point line: a dot");
   eq(paint([mk("freehand", at(...pts))], { scale: 2 }).lines(LIME)[0].path[1], [600, 200], "a sharper canvas: everything scaled with it");
 });
@@ -341,7 +355,20 @@ test("painting: labels say the title and the measurement, beside the annotation"
   near(x(ruler)[0], 200 + 10 + 7, 1e-9, "a ruler's label is by its middle");
   ok(x(ruler)[1] < 100, "…and above the line");
   near(x(mk("freehand", at([10, 10], [90, 40], [30, 80])))[0], 90 + 8 + 7, 1e-9, "an outline's is right of its rightmost point");
-  ok(x(mk("circle", at([60, 60]), { radiusNm: 3000 }))[0] > 60 + 30 * Math.SQRT1_2, "a circle's is outside it");
+  // a circle of 30 px at (60, 60): on its upper right (0.71 · 30 = 21.3 px)
+  near(x(mk("circle", at([60, 60]), { radiusNm: 3000 }))[0], 60 + 21.3 + 6 + 7, 1e-9, "a circle's starts just outside it");
+  ok(x(mk("circle", at([60, 60]), { radiusNm: 3000 }))[1] < 60, "…at its top right");
+  const lines = r.ops.filter((o) => o.op === "text").map((o) => o.path[0][1]);
+  eq(lines[1] - lines[0], 16, "the measurement is on the line below the title");
+  const before = useStore.getState().slide;
+  try {
+    useStore.getState().setSlide({ info: { calibrated: false } as never });
+    eq(paint([ruler], { calibrated: undefined }).texts, ["width", "20.0 px"], "without being told: as the open slide is");
+    useStore.getState().setSlide({ info: null });
+    eq(paint([ruler], { calibrated: undefined }).texts, ["width", "20.0 µm"], "no slide open: in µm");
+  } finally {
+    useStore.setState({ slide: before });
+  }
   near(x(mk("pin", at([100, 100])))[0], 112.4 + 6.8 + 4 + 7, 1e-9, "a pin's is right of its head");
   const over = mk("pin", at([105, 95]));
   const ops = paint([ruler, over]).ops;
@@ -355,6 +382,8 @@ test("painting: the selected shape is blue with handles, and its inside is tinte
   eq(sel.ops.filter((o) => o.op === "fill" && o.style === "#fff").map((o) => o.path[0].slice(0, 2)), [[6, 6], [46, 6], [46, 36], [6, 36]], "a square centred on each corner");
   eq(sel.ops[0].style, "#00ff0022", "the tint is its own colour, see-through");
   eq(paint([box]).ops.filter((o) => o.op === "fill" && o.style.startsWith("#")).length, 0, "not selected: neither");
+  const round = mk("circle", at([10, 10]), { radiusNm: 500 });
+  eq([paint([round], { selection: new Set([round.id]) }).ops[0].style, paint([round]).ops.some((o) => o.style === "#00ff0022")], ["#00ff0022", false], "a circle the same");
   const line = mk("freehand", at([10, 10], [50, 10], [50, 40]), { closed: false });
   ok(!paint([line], { selection: new Set([line.id]) }).ops.some((o) => o.style === "#00ff0022"), "an open line has no inside to tint");
 });

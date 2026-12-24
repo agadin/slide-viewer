@@ -80,6 +80,8 @@ test("filters: stain vectors typed in by hand are checked", () => {
   const a = [1, 0, 0], b = [0, 1, 0], c = [0, 0, 1];
   eq([[a, b], [a, b, c]].map(validVectors), [true, true], "two or three");
   eq([null, undefined, [], [a], [a, b, c, a], [a, [0, 0, 0]], [a, [NaN, 1, 0]], [a, [1, 0]], [a, b, [1, 1, 0]]].map((v) => validVectors(v as number[][])), Array(9).fill(false), "none, one, four, a zero one, not numbers, too short, three in one plane");
+  const he = stainBasis(NORM_REF.vectors)!, col = (i: number) => [he[i], he[i + 3], he[i + 6]], dot3 = (u: number[], v: number[]) => u[0] * v[0] + u[1] * v[1] + u[2] * v[2];
+  eq(r3([dot3(col(2), col(0)), dot3(col(2), col(1)), dot3(col(2), col(2))]), [0, 0, 1], "what two stains don't explain is measured at right angles to both");
   eq(stainBasis([a, b])!.map((x) => x + 0), IDENTITY, "two stains: the third is what neither explains");
 });
 
@@ -179,6 +181,38 @@ test("stain analysis: a large overview is sampled evenly", () => {
   eq([s.total, s.n, s.nBg], [5000, 2500, 2500], "a quarter of the pixels, half of them tissue");
   eq([...s.rgb.slice(0, 3), ...s.bg.slice(0, 3)], [150, 80, 120, 240, 240, 240], "their colours");
   eq(r3(s.od.slice(0, 3)), r3([150, 80, 120].map((v) => Math.log(240 / v))), "optical density against the glass");
+});
+
+test("stain analysis: the white point comes from glass all over a large slide", () => {
+  const w = 400, d = new Uint8Array(w * w * 4).fill(255); // 160,000 pixels, more background than is kept
+  for (let i = 0; i < w * w; i++) d.fill(i < (w * w) / 2.5 ? 240 : 230, i * 4, i * 4 + 3);
+  for (let i = 0; i < 1000; i++) d.set([150, 80, 120], i * 4);
+  const s = sampleTissue(d, w, w);
+  eq([s.total, s.nBg], [160_000, 50_000], "every pixel looked at, 50,000 of the background kept");
+  const bright = Array.from({ length: s.nBg }, (_, i) => s.bg[i * 3]).filter((v) => v === 240).length / s.nBg;
+  near(bright, 63_000 / 159_000, 0.02, "in the same mix as on the slide (40 % brighter glass), not only the top of it");
+  eq(autoLevels(s)!.white[0], 0.902, "so white is the glass most of the slide has (230)");
+});
+
+test("stain analysis: faint pixels are used only when there are too few strong ones", () => {
+  // strong pixels: stains A and B; faint ones (one colour below 0.15): stain C
+  const A = [0.6, 0.6, 0.53], B = [0.3, 0.9, 0.316], C = [0.05, 0.3, 0.6];
+  const run = (strong: number, faint: number) => {
+    const n = strong + faint, od = new Float32Array(n * 3);
+    for (let i = 0; i < n; i++) {
+      const v = i < strong ? (i % 2 ? A : B) : i % 2 ? C : [0.1, 0.6, 0.2], c = 1 + (i % 10) / 25;
+      od.set(v.map((x) => x * c), i * 3);
+    }
+    return macenko({ od, rgb: new Uint8Array(n * 3), n, bg: new Uint8Array(0), nBg: 0, total: n, i0: [1, 1, 1] })!.vectors;
+  };
+  const n = (v: number[]) => r3(v.map((x) => x / Math.hypot(...v)));
+  eq(run(200, 100).map(r3), [n(A), n(B)], "200 strong pixels: exactly their two stains");
+  eq(run(0, 400).map(r3), [n([0.1, 0.6, 0.2]), n(C)], "a pale slide with none: the faint pixels' two stains");
+});
+
+test("stain analysis: no guess from almost no tissue", () => {
+  const s = sampleTissue(bands([50, 240, 240, 240], [50, 230, 150, 190]).d, 100, 100);
+  eq([detectStainType(s, null, 0.001).stainType, detectStainType(s, null, 0.5).stainType], ["unknown", "he"], "0.1 % of the slide, and half of it");
 });
 
 test("stain analysis: percentiles, eigenvectors and stain strengths", () => {

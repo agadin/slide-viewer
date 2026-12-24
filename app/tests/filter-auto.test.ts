@@ -1,8 +1,10 @@
 // The Auto buttons in Adjust (lib/filters/auto.ts) and their Undo (lib/filters/history.ts), on a small made-up H&E overview.
+import { act, createElement } from "react";
+import { JSDOM } from "jsdom";
 import { eq, ok, test } from "./harness";
 import { platform } from "../src/lib/backend";
 import { autoLevels, detectStain, ensureAnalysis, estimateVectors, normalise, OVERVIEW_PX, runAutoOnOpen } from "../src/lib/filters/auto";
-import { undoAdjustment } from "../src/lib/filters/history";
+import { undoAdjustment, useAdjustmentUndoCount } from "../src/lib/filters/history";
 import { REF_VECTORS } from "../src/lib/filters/math";
 import { useStore } from "../src/lib/store";
 import { DEFAULT_FILTERS, T_STRIDE, type SlideInfo } from "../src/lib/types";
@@ -60,7 +62,7 @@ test("auto: one analysis serves every button", async () => {
     eq(calls.map((c) => [c.id, c.maxPx, c.z]), [[1, OVERVIEW_PX, 0]], "the overview is read once");
     eq([st().filters.auto.status, st().filters.auto.stainType, st().filters.auto.error], ["done", "he", null], "the panel shows the result");
     ok(P().levels !== null && Math.abs(P().levels!.white[0] - 240 / 255) < 0.01, "levels: the glass (240) becomes white");
-    ok(/^Detected H&E \(\d+%\)$/.test(toast()?.text ?? "") && toast()?.kind === "info", `says what was found (${toast()?.text})`);
+    ok(/^Detected H&E \([5-9]\d%\)$/.test(toast()?.text ?? "") && toast()?.kind === "info", `says what was found (${toast()?.text})`);
     eq(P().stain.mode, "none", "separation stays off until the student picks a stain");
     await estimateVectors();
     eq([P().stain.mode, P().stain.channel, P().stain.vectors?.length], ["he", -1, 2], "vectors: separation on, all stains together");
@@ -95,6 +97,9 @@ test("auto: DAB slides are separated as DAB, and not normalised to H&E on open",
   await withSlide(HE, async (calls) => {
     await runAutoOnOpen({ levels: false, stain: false, normalize: false });
     eq(calls.length, 0, "everything off: the slide isn't read");
+    await runAutoOnOpen({ levels: false, stain: true, normalize: false });
+    eq([P().contrast > 0, P().levels, P().normalize], [true, null, false], "only the stain's preset when only that is on");
+    st().setFilters({ params: DEFAULT_FILTERS });
     await runAutoOnOpen({ levels: false, stain: false, normalize: true });
     eq([P().normalize, P().levels, P().contrast], [true, null, 0], "H&E is normalised, and only that when only that is on");
   });
@@ -193,6 +198,7 @@ test("adjust undo: keeps the last 60 steps, and other changes aren't steps", asy
       for (let i = 0; i <= 65; i++) {
         t += 1000;
         st().setFilterParams({ gamma: g(i) });
+        t += 1000;
         st().setView({ rotation: i }); // not an adjustment
       }
       let n = 0;
@@ -213,4 +219,36 @@ test("adjust undo: keeps the last 60 steps, and other changes aren't steps", asy
       performance.now = now;
     }
   });
+});
+
+test("adjust undo: the Undo button knows when there is something to undo", async () => {
+  const g = globalThis as unknown as Record<string, unknown>, doc = g.document, { error } = console;
+  const dom = new JSDOM('<div id="r"></div>').window;
+  g.document = dom.document; // react-dom looks at it when it loads
+  g.IS_REACT_ACT_ENVIRONMENT = true;
+  console.error = () => {};
+  const { createRoot } = await import("react-dom/client");
+  const root = createRoot(dom.document.getElementById("r")!);
+  let n = -1;
+  const Button = () => ((n = useAdjustmentUndoCount()), null);
+  try {
+    await withSlide(HE, async () => {
+      await act(async () => root.render(createElement(Button)));
+      while (undoAdjustment());
+      await act(async () => st().setFilterParams({ gamma: 2 }));
+      eq(n, 1, "after a change: one step");
+      await act(async () => void undoAdjustment());
+      eq(n, 0, "undone: none");
+      await act(async () => st().setFilterParams({ gamma: 2 }));
+      await act(async () => st().setSlide({ path: "/other.ndpi" }));
+      eq(n, 0, "another slide: none");
+      await act(async () => root.unmount());
+    });
+  } finally {
+    console.error = error;
+    delete g.IS_REACT_ACT_ENVIRONMENT;
+    if (doc) g.document = doc;
+    else delete g.document;
+    dom.close();
+  }
 });
