@@ -25,6 +25,7 @@ use libloading::Library;
 
 use super::bif::parse_xml;
 use super::cache::{cache_dir, file_key};
+use super::vsi::{auto_range, composite, ChanLook};
 use super::{dz_tile_rect, fit, make_planes, LevelInfo, SlideSource, SourceInfo, MAX_STITCH_PIXELS};
 
 type Handle = isize;
@@ -158,6 +159,9 @@ struct CompositionChannelInfo {
 }
 
 // libCZI pixel types
+/// The longest side (px) of the overview that unset 16-bit channels are measured on.
+const AUTO_RANGE_PX: f32 = 1024.0;
+
 const PT_GRAY8: i32 = 0;
 const PT_GRAY16: i32 = 1;
 const PT_BGR24: i32 = 3;
@@ -340,8 +344,18 @@ impl Drop for Owned {
 unsafe impl Send for Owned {}
 unsafe impl Sync for Owned {}
 
-/// Lock a bitmap, convert it to RGB (sources: Gray8/16, Bgr24/48), unlock.
-fn bitmap_to_rgb(a: &Api, bm: Handle) -> Result<RgbImage, String> {
+/// A locked bitmap: width, height, pixel type, bytes per pixel, bytes per row, the rows.
+struct Pixels<'a> {
+    w: u32,
+    h: u32,
+    pt: i32,
+    bpp: usize,
+    stride: usize,
+    buf: &'a [u8],
+}
+
+/// Run `f` on a bitmap's pixels (checked to be all there).
+fn with_pixels<T>(a: &Api, bm: Handle, f: impl FnOnce(Pixels) -> Result<T, String>) -> Result<T, String> {
     let mut info = BitmapInfo::default();
     check(unsafe { (a.bitmap_info)(bm, &mut info) }, "bitmap info")?;
     let mut lock = BitmapLockInfo { ptr_data: std::ptr::null_mut(), ptr_data_roi: std::ptr::null_mut(), stride: 0, size: 0 };
@@ -364,7 +378,26 @@ fn bitmap_to_rgb(a: &Api, bm: Handle) -> Result<RgbImage, String> {
         if stride < w as usize * bpp || size < stride * (h as usize - 1) + w as usize * bpp {
             return Err("bad bitmap stride".to_string());
         }
-        let buf = unsafe { std::slice::from_raw_parts(data, size) };
+        f(Pixels { w, h, pt, bpp, stride, buf: unsafe { std::slice::from_raw_parts(data, size) } })
+    })();
+    unsafe { (a.bitmap_unlock)(bm) };
+    result
+}
+
+/// The samples of a 16-bit grey bitmap; None for any other kind.
+fn bitmap_to_grey16(a: &Api, bm: Handle) -> Result<Option<(u32, u32, Vec<f32>)>, String> {
+    with_pixels(a, bm, |p| {
+        if p.pt != PT_GRAY16 {
+            return Ok(None);
+        }
+        let row = |y: usize| p.buf[y * p.stride..][..p.w as usize * 2].chunks_exact(2).map(|b| u16::from_le_bytes([b[0], b[1]]) as f32);
+        Ok(Some((p.w, p.h, (0..p.h as usize).flat_map(row).collect())))
+    })
+}
+
+/// A bitmap as RGB (sources: Gray8/16, Bgr24/48).
+fn bitmap_to_rgb(a: &Api, bm: Handle) -> Result<RgbImage, String> {
+    with_pixels(a, bm, |Pixels { w, h, pt, bpp, stride, buf }| {
         let mut out = RgbImage::new(w, h);
         let o = out.as_mut();
         for y in 0..h as usize {
@@ -389,9 +422,7 @@ fn bitmap_to_rgb(a: &Api, bm: Handle) -> Result<RgbImage, String> {
             }
         }
         Ok(out)
-    })();
-    unsafe { (a.bitmap_unlock)(bm) };
-    result
+    })
 }
 
 // ---------------------------------------------------------------- source
@@ -421,6 +452,10 @@ pub struct CziSource {
     /// file Z index for each `ZPlane::index`
     z_pos: Vec<usize>,
     channels: Vec<Channel>,
+    /// see `auto_looks()`
+    auto_looks: OnceLock<Vec<ChanLook>>,
+    /// 16-bit grey samples
+    sixteen: bool,
     brightfield: bool,
     /// (associated name, attachment index, content type)
     attachments: Vec<(String, i32, String)>,
@@ -467,10 +502,10 @@ fn display_channels(xml: &str) -> usize {
     els.iter().filter(|e| e.parent == channels && e.name == "Channel").count()
 }
 
-/// Z offsets (nm) for `n` planes `step_m` metres apart, centred on the middle plane.
+/// Z offsets (nm) for `n` planes `step_m` metres apart, from the plane that opens first (`n / 2`).
 pub fn z_offsets(n: usize, step_m: f64) -> Vec<Option<f64>> {
-    let mid = (n as f64 - 1.0) / 2.0;
-    (0..n).map(|i| (step_m.is_finite() && step_m > 0.0).then(|| (i as f64 - mid) * step_m * 1e9)).collect()
+    let nominal = (n / 2) as f64;
+    (0..n).map(|i| (step_m.is_finite() && step_m > 0.0).then(|| (i as f64 - nominal) * step_m * 1e9)).collect()
 }
 
 impl CziSource {
@@ -619,18 +654,11 @@ impl CziSource {
         }
         info.associated = attachments.iter().map(|(n, _, _)| n.clone()).collect();
 
-        Ok(CziSource { reader, _stream: stream, info, bbox: (bx, by, bw, bh), c, z, t, z_pos, channels, brightfield, attachments })
+        Ok(CziSource { reader, _stream: stream, info, bbox: (bx, by, bw, bh), c, z, t, z_pos, channels, auto_looks: OnceLock::new(), sixteen: pixel_type == PT_GRAY16, brightfield, attachments })
     }
 
-    /// The level-0 rectangle (image coordinates) of focal plane `zi` scaled to about out_w × out_h.
-    fn render(&self, x: i64, y: i64, w: i64, h: i64, out_w: u32, out_h: u32, zi: u32) -> Result<RgbImage, String> {
-        let a = api()?;
-        if w <= 0 || h <= 0 || out_w == 0 || out_h == 0 {
-            return Err("empty region".into());
-        }
-        let file_z = *self.z_pos.get(zi as usize).ok_or("no such focal plane")?;
-        let roi = IntRect { x: self.bbox.0 + x as i32, y: self.bbox.1 + y as i32, w: w as i32, h: h as i32 };
-        let zoom = (out_w as f64 / w as f64).max(out_h as f64 / h as f64).min(1.0) as f32;
+    /// Every channel of file plane `file_z` in `roi` (file coordinates), scaled by `zoom`.
+    fn channel_bitmaps(&self, a: &Api, roi: &IntRect, zoom: f32, file_z: usize) -> Result<Vec<Owned>, String> {
         let bg = if self.brightfield { 1.0 } else { 0.0 };
         let opts = AccessorOptions {
             bg_r: bg,
@@ -643,7 +671,6 @@ impl CziSource {
         let mut ah: Handle = 0;
         check(unsafe { (a.create_accessor)(self.reader.h, &mut ah) }, "create accessor")?;
         let acc = Owned { h: ah, release: a.release_accessor };
-
         let mut bitmaps: Vec<Owned> = Vec::new();
         for ch in 0..self.channels.len() {
             let mut coord = Coordinate::default();
@@ -657,9 +684,43 @@ impl CziSource {
             }
             // values must follow bit order (Z=bit0, C=bit1, T=bit2): the loop above is in that order
             let mut bh: Handle = 0;
-            check(unsafe { (a.accessor_get)(acc.h, &coord, &roi, zoom, &opts, &mut bh) }, "read tile")?;
+            check(unsafe { (a.accessor_get)(acc.h, &coord, roi, zoom, &opts, &mut bh) }, "read tile")?;
             bitmaps.push(Owned { h: bh, release: a.release_bitmap });
         }
+        Ok(bitmaps)
+    }
+
+    /// How 16-bit channels without display settings are shown: as red, green and blue (one channel: grey), each
+    /// stretched to its own range in the plane that opens first. Cameras rarely fill the 16 bits, so showing the
+    /// high byte makes a 12-bit picture nearly black.
+    fn auto_looks(&self, a: &Api) -> Result<&Vec<ChanLook>, String> {
+        if let Some(l) = self.auto_looks.get() {
+            return Ok(l);
+        }
+        let (x, y, w, h) = self.bbox;
+        let zoom = (AUTO_RANGE_PX / w.max(h) as f32).min(1.0);
+        let bitmaps = self.channel_bitmaps(a, &IntRect { x, y, w, h }, zoom, self.z_pos[0])?;
+        let mut looks = Vec::new();
+        for (i, b) in bitmaps.iter().take(3).enumerate() {
+            // 0 is where nothing was scanned
+            let v: Vec<f32> = bitmap_to_grey16(a, b.h)?.map(|g| g.2).unwrap_or_default().into_iter().filter(|v| *v > 0.0).collect();
+            let (lo, hi) = auto_range(&v).unwrap_or((0.0, 65535.0));
+            let color = if bitmaps.len() == 1 { [1.0; 3] } else { [0, 1, 2].map(|c| if c == i { 1.0 } else { 0.0 }) };
+            looks.push(ChanLook { pos: i as u32, color, lo, hi });
+        }
+        Ok(self.auto_looks.get_or_init(|| looks))
+    }
+
+    /// The level-0 rectangle (image coordinates) of focal plane `zi` scaled to about out_w × out_h.
+    fn render(&self, x: i64, y: i64, w: i64, h: i64, out_w: u32, out_h: u32, zi: u32) -> Result<RgbImage, String> {
+        let a = api()?;
+        if w <= 0 || h <= 0 || out_w == 0 || out_h == 0 {
+            return Err("empty region".into());
+        }
+        let file_z = *self.z_pos.get(zi as usize).ok_or("no such focal plane")?;
+        let roi = IntRect { x: self.bbox.0 + x as i32, y: self.bbox.1 + y as i32, w: w as i32, h: h as i32 };
+        let zoom = (out_w as f64 / w as f64).max(out_h as f64 / h as f64).min(1.0) as f32;
+        let bitmaps = self.channel_bitmaps(a, &roi, zoom, file_z)?;
 
         let composed: Option<Owned> = if self.brightfield || self.channels.iter().any(|c| c.comp.is_none()) {
             None
@@ -672,6 +733,18 @@ impl CziSource {
         };
         let img = match &composed {
             Some(c) => bitmap_to_rgb(a, c.h)?,
+            None if !self.brightfield && self.sixteen => {
+                let looks = self.auto_looks(a)?;
+                let mut layers = Vec::new();
+                for (l, b) in looks.iter().zip(&bitmaps) {
+                    if let Some(g) = bitmap_to_grey16(a, b.h)? {
+                        layers.push((l, g));
+                    }
+                }
+                let (w, h) = layers.first().map(|(_, g)| (g.0, g.1)).ok_or("no channels")?;
+                let refs: Vec<(&ChanLook, &[f32])> = layers.iter().filter(|(_, g)| (g.0, g.1) == (w, h)).map(|(l, g)| (*l, g.2.as_slice())).collect();
+                composite(w, h, &refs).ok_or("bad CZI composite")?
+            }
             None if bitmaps.len() == 1 => bitmap_to_rgb(a, bitmaps[0].h)?,
             None => {
                 // no display settings: gray channels as R, G, B (first three)
@@ -688,7 +761,6 @@ impl CziSource {
         };
         drop(composed);
         drop(bitmaps);
-        drop(acc);
         Ok(if img.dimensions() != (out_w, out_h) { image::imageops::resize(&img, out_w, out_h, FilterType::Triangle) } else { img })
     }
 
@@ -774,6 +846,7 @@ mod tests {
         assert_eq!(associated_name("Label"), Some("label"));
         assert_eq!(associated_name("Other"), None);
         assert_eq!(z_offsets(3, 0.5e-6), vec![Some(-500.0), Some(0.0), Some(500.0)]);
+        assert_eq!(z_offsets(4, 1e-6), [-2000.0, -1000.0, 0.0, 1000.0].map(Some), "an even number: 0 is the plane that opens");
         for step in [f64::NAN, 0.0, -1e-6, f64::INFINITY] {
             assert_eq!(z_offsets(2, step), vec![None, None], "{step}");
         }
@@ -926,6 +999,40 @@ mod tests {
         let got: Vec<(Option<f64>, [u8; 3])> = s.info().z_planes.iter().map(|z| (z.offset_nm.map(f64::round), s.tile(3, 0, 0, z.index).unwrap().get_pixel(4, 4).0)).collect();
         assert_eq!(got, vec![(Some(-2000.0), [20, 120, 0]), (Some(0.0), [50, 150, 0]), (Some(2000.0), [80, 180, 0])]);
         assert_eq!(s.info().z_planes[1].index, 0, "the middle plane opens first");
+    }
+
+    #[test]
+    fn an_even_stack_opens_at_zero() {
+        let data: Vec<Vec<u8>> = (0..4u8).map(|z| vec![50 * z; 64]).collect();
+        let blocks: Vec<Block> = data.iter().enumerate().map(|(z, d)| Block { c: 0, z: z as i32, x: 0, y: 0, w: 8, h: 8, px: PT_GRAY8, data: d }).collect();
+        let Some(s) = open_built("even", &blocks, &scaling(0.5e-6, 0.5e-6, 2e-6)) else { return };
+        let s = s.unwrap();
+        let first = s.info().z_planes.iter().find(|p| p.index == 0).unwrap();
+        assert_eq!((first.offset_nm, first.label.as_str()), (Some(0.0), "0 µm"));
+        assert_eq!(s.tile(3, 0, 0, 0).unwrap().get_pixel(4, 4).0, [100; 3], "the third of four");
+        assert_eq!(s.info().z_planes.iter().map(|p| p.label.as_str()).collect::<Vec<_>>(), ["−4 µm", "−2 µm", "0 µm", "+2 µm"]);
+    }
+
+    /// 12-bit cameras fill only the lowest 4096 of the 65536 values.
+    #[test]
+    fn twelve_bit_channels_without_display_settings() {
+        // 100 on the left, 4000 on the right, the middle column half-way
+        let picture = |lo: u16, hi: u16| -> Vec<u8> { (0..64).flat_map(|i| [lo, lo, lo, lo + (hi - lo) / 2, hi, hi, hi, hi][i % 8].to_le_bytes()).collect() };
+        let (a, b) = (picture(100, 4000), picture(1000, 1200));
+        let block = |c, z, data| Block { c, z, x: 0, y: 0, w: 8, h: 8, px: PT_GRAY16, data };
+        let Some(s) = open_built("grey12", &[block(0, 0, &a)], "<ImageDocument/>") else { return };
+        let t = s.unwrap().tile(3, 0, 0, 0).unwrap();
+        assert_eq!([0, 3, 7].map(|x| t.get_pixel(x, 2).0), [[0; 3], [128; 3], [255; 3]], "one channel: grey, from black to white");
+        // two channels, each with its own range: red and green
+        let s = open_built("two12", &[block(0, 0, &a), block(1, 0, &b)], "<ImageDocument/>").unwrap().unwrap();
+        let t = s.tile(3, 0, 0, 0).unwrap();
+        assert_eq!([0, 3, 7].map(|x| t.get_pixel(x, 2).0), [[0; 3], [128, 128, 0], [255, 255, 0]]);
+        // another plane is shown with the stretch of the one that opens (here the second), and gaps stay black
+        let dim = picture(100, 2050);
+        let s = open_built("stack12", &[block(0, 0, &dim), block(0, 1, &a), Block { x: 8, ..block(0, 1, &a) }], "<ImageDocument/>").unwrap().unwrap();
+        let below = s.info().z_planes[0].index;
+        let t = s.region(0, 0, 16, 8, 16, 8, below).unwrap();
+        assert_eq!([0, 7, 12].map(|x| t.get_pixel(x, 2).0), [[0; 3], [128; 3], [0; 3]]);
     }
 
     #[test]
