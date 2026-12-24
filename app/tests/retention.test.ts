@@ -261,7 +261,7 @@ test("retention: off on the desktop (annotations are files the student keeps)", 
 
 const SLIDE = "/Slide Library/VMS104.ndpi";
 const OTHER = "/Slide Library/VMS292.svs";
-const pin = (title: string) => makeAnnotation("pin", [{ x: 1000, y: 2000 }], { color: "#00ff00", items: [], title, lens: 10, z: 0 });
+export const pin = (title: string) => makeAnnotation("pin", [{ x: 1000, y: 2000 }], { color: "#00ff00", items: [], title, lens: 10, z: 0 });
 const ann = () => useStore.getState().annotations;
 const titles = () => ann().items.map((a) => a.title);
 
@@ -271,7 +271,7 @@ const titles = () => ann().items.map((a) => a.title);
  * VMS104 is open with one saved pin, "old pin", and a description; VMS292 has a file too. Everything
  * global is put back afterwards.
  */
-async function inWebApp(fn: (w: ReturnType<typeof webWorld> & { zips: { name: string; blob: Blob }[]; failDownload: (on: boolean) => void }) => Promise<void>) {
+export async function inWebApp(fn: (w: ReturnType<typeof webWorld> & { zips: { name: string; blob: Blob }[]; failDownload: (on: boolean) => void }) => Promise<void>) {
   const w = webWorld();
   const g = globalThis as { document?: unknown };
   const host = desktop as unknown as Record<string, unknown>;
