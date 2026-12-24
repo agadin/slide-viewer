@@ -5,7 +5,7 @@
 
 use std::collections::HashMap;
 use std::hash::Hash;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use image::RgbImage;
@@ -50,6 +50,45 @@ pub fn file_key(path: &str) -> String {
         .map(|d| d.as_millis())
         .unwrap_or(0);
     format!("{:016x}", fnv64(&format!("{path}\u{0}{size}\u{0}{mtime}")))
+}
+
+/// The folder of a disk pyramid while it is being built. Unless it is `finish`ed it is removed again, so an
+/// image that fails half-way doesn't leave gigabytes behind. Declare it before the canvas writing into it:
+/// Windows can't delete a file that is still open, and locals are dropped last to first.
+pub struct BuildDir {
+    dir: PathBuf,
+    done: bool,
+}
+
+impl BuildDir {
+    pub fn new(dir: PathBuf) -> Result<BuildDir, String> {
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let _ = std::fs::remove_file(dir.join("complete"));
+        Ok(BuildDir { dir, done: false })
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.dir
+    }
+
+    /// The pyramid of a w × h image is complete: keep it.
+    pub fn finish(mut self, w: u32, h: u32) -> Result<(), String> {
+        std::fs::write(self.dir.join("complete"), format!("{w} {h}")).map_err(|e| e.to_string())?;
+        self.done = true;
+        Ok(())
+    }
+}
+
+impl Drop for BuildDir {
+    fn drop(&mut self) {
+        if !self.done {
+            let _ = std::fs::remove_dir_all(&self.dir);
+            // the file's own folder too, when no other plane of it is there (only an empty one can go)
+            if let Some(p) = self.dir.parent() {
+                let _ = std::fs::remove_dir(p);
+            }
+        }
+    }
 }
 
 // ---------------------------------------------------------------- LRU
@@ -181,6 +220,26 @@ mod tests {
 
     use super::super::fixtures::TestDir;
     use std::sync::atomic::{AtomicU32, Ordering};
+
+    #[test]
+    fn unfinished_builds_are_removed() {
+        let d = TestDir::new("cache-build");
+        let (file, plane) = (d.0.join("file"), d.0.join("file").join("z0"));
+        let other = d.0.join("file").join("z1");
+        std::fs::create_dir_all(&plane).unwrap();
+        std::fs::write(plane.join("complete"), "1 1").unwrap();
+        let b = BuildDir::new(plane.clone()).unwrap();
+        assert!(b.path() == plane && !plane.join("complete").exists(), "an older mark goes first");
+        std::fs::write(plane.join("L0.rgb"), [0; 9]).unwrap();
+        std::fs::create_dir(&other).unwrap();
+        drop(b);
+        assert!(!plane.exists() && other.exists(), "only the unfinished plane goes");
+        std::fs::remove_dir(&other).unwrap();
+        drop(BuildDir::new(plane.clone()).unwrap());
+        assert!(!file.exists() && d.0.exists(), "and the file's folder with its last plane");
+        BuildDir::new(plane.clone()).unwrap().finish(30, 20).unwrap();
+        assert_eq!(std::fs::read_to_string(plane.join("complete")).unwrap(), "30 20", "a finished one stays");
+    }
 
     #[test]
     fn lru_budget() {

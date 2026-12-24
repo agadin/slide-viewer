@@ -46,7 +46,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use image::{imageops::FilterType, RgbImage};
 
 use super::bif::parse_xml;
-use super::cache::{cache_dir, file_key};
+use super::cache::{BuildDir, cache_dir, file_key};
 use super::plain::{MAX_PIXELS, MAX_PLAUSIBLE_MPP, MEM_PIXELS};
 use super::pyramid::{Canvas, Pyramid};
 use super::zvi::{background_peak, percentile_range, stretch_lut};
@@ -927,8 +927,7 @@ impl LifSource {
                 p
             } else {
                 prune(&root, &self.path);
-                std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-                let _ = std::fs::remove_file(dir.join("complete"));
+                let build = BuildDir::new(dir.clone())?;
                 let mut c = Canvas::disk(&dir.join("L0.rgb"), w, h)?;
                 if bg != 0 {
                     let row = vec![bg; w as usize * 3];
@@ -938,7 +937,7 @@ impl LifSource {
                 }
                 self.paint(key, &mut c)?;
                 let p = Pyramid::on_disk(c, &dir, MEM_PIXELS / 4)?;
-                std::fs::write(dir.join("complete"), format!("{w} {h}")).map_err(|e| e.to_string())?;
+                build.finish(w, h)?;
                 p
             }
         } else {

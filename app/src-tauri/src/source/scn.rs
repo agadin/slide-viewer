@@ -5,7 +5,8 @@
 //! Each `<image>` has `<pixels>` with one `<dimension sizeX sizeY r [c] ifd>` per pyramid level `r`
 //! (and per channel `c` for fluorescence: each channel is its own 8-bit grey IFD), a `<view>` giving
 //! its place on the slide in nm, and for fluorescence `<channel index rgb name>` entries with the
-//! display colour. The main image is the finest one; the brightfield image of the whole glass is
+//! display colour. In a z-stack every `<dimension>` also says its focal plane (`z`), and the view the distance
+//! between planes (`spacingZ`, nm). The main image is the finest one; the brightfield image of the whole glass is
 //! the macro. Channels are stretched (measured from the coarsest level) and added in their colours.
 //! Owner: formats.
 
@@ -17,7 +18,7 @@ use image::{imageops::FilterType, RgbImage};
 use super::bif::{merge_jpeg_tables, parse_xml, read_vec, Tiff};
 use super::cache::Lru;
 use super::vsi::{auto_range, composite, ChanLook};
-use super::{dz_tile_rect, LevelInfo, SlideSource, SourceInfo};
+use super::{dz_tile_rect, make_planes, LevelInfo, SlideSource, SourceInfo};
 
 const TAG_DESCRIPTION: u16 = 270;
 const TAG_TILE_WIDTH: u16 = 322;
@@ -34,9 +35,10 @@ const ASSOC_MAX_PX: u32 = 2048;
 
 // ---------------------------------------------------------------- the XML
 
-/// One pyramid level of an image: its size and the IFD of each channel (one IFD for colour).
+/// One pyramid level of one focal plane: its size and the IFD of each channel (one IFD for colour).
 #[derive(Clone, Debug, PartialEq)]
 pub struct ScnLevel {
+    pub z: u32,
     pub r: u32,
     pub w: u64,
     pub h: u64,
@@ -59,8 +61,10 @@ pub struct ScnImage {
     pub h: u64,
     /// nm per pixel at full resolution (from `<view sizeX>` over `<pixels sizeX>`)
     pub nm_per_px: Option<f64>,
-    /// levels, full resolution first
+    /// levels, by focal plane and then full resolution first
     pub levels: Vec<ScnLevel>,
+    /// nm between focal planes
+    pub z_spacing_nm: Option<f64>,
     /// fluorescence channels; empty for a colour (brightfield) image
     pub channels: Vec<ScnChannel>,
     /// its `<view>` on the slide: (width, height) in nm
@@ -70,6 +74,31 @@ pub struct ScnImage {
 impl ScnImage {
     pub fn fluorescence(&self) -> bool {
         !self.channels.is_empty() || self.levels.first().is_some_and(|l| l.ifds.len() > 1)
+    }
+
+    /// Its focal planes (`z` numbers, ascending) that can be shown with one slider: those with the same
+    /// full-resolution size and channels as the most complete one.
+    pub fn planes(&self) -> Vec<u32> {
+        // the levels are sorted, so the first of each plane is its finest
+        let mut tops: Vec<&ScnLevel> = Vec::new();
+        for l in &self.levels {
+            if tops.last().is_none_or(|t| t.z != l.z) {
+                tops.push(l);
+            }
+        }
+        let Some(best) = tops.iter().rev().max_by_key(|l| (l.w * l.h, l.ifds.len())).copied() else { return vec![] };
+        tops.iter().filter(|l| (l.w, l.h) == (best.w, best.h) && l.channel_ids().eq(best.channel_ids())).map(|l| l.z).collect()
+    }
+
+    /// The image with only focal plane `z`.
+    pub fn plane(&self, z: u32) -> ScnImage {
+        ScnImage { levels: self.levels.iter().filter(|l| l.z == z).cloned().collect(), ..self.clone() }
+    }
+}
+
+impl ScnLevel {
+    fn channel_ids(&self) -> impl Iterator<Item = u32> + '_ {
+        self.ifds.iter().map(|i| i.0)
     }
 }
 
@@ -103,7 +132,7 @@ pub fn parse_scn_xml(xml: &str) -> Result<Vec<ScnImage>, String> {
         match out.iter().position(|(k, _)| *k == img) {
             Some(p) => p,
             None => {
-                out.push((img, ScnImage { w: 0, h: 0, nm_per_px: None, levels: vec![], channels: vec![], view: None }));
+                out.push((img, ScnImage { w: 0, h: 0, nm_per_px: None, levels: vec![], z_spacing_nm: None, channels: vec![], view: None }));
                 out.len() - 1
             }
         }
@@ -124,12 +153,13 @@ pub fn parse_scn_xml(xml: &str) -> Result<Vec<ScnImage>, String> {
                 let p = get(img, &mut out);
                 let r = e.num("r").unwrap_or(0.0) as u32;
                 let c = e.num("c").unwrap_or(0.0) as u32;
+                let z = e.num("z").unwrap_or(0.0) as u32;
                 let ifd = e.num("ifd")? as usize;
                 let (w, h) = (e.num("sizeX")? as u64, e.num("sizeY")? as u64);
                 let levels = &mut out[p].1.levels;
-                match levels.iter_mut().find(|l| l.r == r) {
+                match levels.iter_mut().find(|l| l.r == r && l.z == z) {
                     Some(l) => l.ifds.push((c, ifd)),
-                    None => levels.push(ScnLevel { r, w, h, ifds: vec![(c, ifd)] }),
+                    None => levels.push(ScnLevel { z, r, w, h, ifds: vec![(c, ifd)] }),
                 }
             }
             "view" => {
@@ -137,6 +167,7 @@ pub fn parse_scn_xml(xml: &str) -> Result<Vec<ScnImage>, String> {
                     view_w.insert(img, w);
                     let p = get(img, &mut out);
                     out[p].1.view = e.num("sizeY").ok().map(|h| (w, h));
+                    out[p].1.z_spacing_nm = e.num("spacingZ").ok().filter(|v| v.is_finite() && *v > 0.0);
                 }
             }
             "channel" => {
@@ -158,7 +189,7 @@ pub fn parse_scn_xml(xml: &str) -> Result<Vec<ScnImage>, String> {
         if im.levels.iter().map(|l| l.w.max(l.h)).fold(im.w.max(im.h), u64::max) > u32::MAX as u64 {
             return Err(format!("SCN image of implausible size {} × {}", im.w, im.h));
         }
-        im.levels.sort_by_key(|l| l.r);
+        im.levels.sort_by_key(|l| (l.z, l.r));
         for l in &mut im.levels {
             l.ifds.sort();
         }
@@ -225,12 +256,13 @@ struct Reader {
 }
 
 impl Reader {
-    fn new(tiff: Arc<Tiff>, img: &ScnImage, cache_bytes: usize) -> Result<Reader, String> {
+    /// Reads one focal plane (`img.plane(z)`). `like`: another plane of the same image, whose stretch it shares, so
+    /// that brightness can be compared between planes.
+    fn new(tiff: Arc<Tiff>, img: &ScnImage, cache_bytes: usize, like: Option<&Reader>) -> Result<Reader, String> {
         let mut levels = Vec::new();
-        let chan_ids = |l: &ScnLevel| l.ifds.iter().map(|i| i.0).collect::<Vec<_>>();
         for l in &img.levels {
             // the channels' colours go by position: a level without all of them can't be used
-            if chan_ids(l) != chan_ids(&img.levels[0]) {
+            if !l.channel_ids().eq(img.levels[0].channel_ids()) {
                 continue;
             }
             let first = l.ifds[0].1;
@@ -265,7 +297,10 @@ impl Reader {
         });
         let background = if fluo { [0; 3] } else { [255; 3] };
         let mut r = Reader { tiff, levels, looks, background, cache: Mutex::new(Lru::new(cache_bytes)) };
-        r.measure_ranges();
+        match like {
+            Some(o) => r.looks = o.looks.clone(),
+            None => r.measure_ranges(),
+        }
         Ok(r)
     }
 
@@ -386,7 +421,10 @@ impl Reader {
 
 pub struct ScnSource {
     info: SourceInfo,
-    main: Reader,
+    /// the focal planes, bottom to top
+    planes: Vec<Reader>,
+    /// plane index (`ZPlane::index`, 0 = the one that opens) → position in `planes`
+    plane_pos: Vec<usize>,
     macro_: Option<Reader>,
 }
 
@@ -403,8 +441,18 @@ impl ScnSource {
         }
         let (mi, macro_i) = pick_images(&images);
         let im = &images[mi];
-        let main = Reader::new(tiff.clone(), im, TILE_CACHE_BYTES)?;
-        let macro_ = macro_i.and_then(|k| Reader::new(tiff.clone(), &images[k], 32 << 20).ok());
+        // the middle plane opens first and sets the channels' stretch
+        let zs = im.planes();
+        let nominal = zs.len() / 2;
+        let cache = TILE_CACHE_BYTES / zs.len();
+        let middle = Reader::new(tiff.clone(), &im.plane(zs[nominal]), cache, None)?;
+        let below = zs[..nominal].iter().map(|z| Reader::new(tiff.clone(), &im.plane(*z), cache, Some(&middle))).collect::<Result<Vec<_>, _>>()?;
+        let above = zs[nominal + 1..].iter().map(|z| Reader::new(tiff.clone(), &im.plane(*z), cache, Some(&middle))).collect::<Result<Vec<_>, _>>()?;
+        let planes: Vec<Reader> = below.into_iter().chain([middle]).chain(above).collect();
+        let macro_ = macro_i.and_then(|k| {
+            let m = &images[k];
+            Reader::new(tiff.clone(), &m.plane(*m.planes().first()?), 32 << 20, None).ok()
+        });
         let mut info = SourceInfo::basic("scn", im.w as i64, im.h as i64);
         info.vendor = Some("leica".into());
         if let Some(nm) = im.nm_per_px.filter(|v| *v < 1e6) {
@@ -413,11 +461,22 @@ impl ScnSource {
             info.calibrated = true;
         }
         let w0 = im.w as f64;
-        info.levels = main.levels.iter().map(|l| LevelInfo { width: l.w as i64, height: l.h as i64, downsample: w0 / l.w as f64 }).collect();
+        info.levels = planes[nominal].levels.iter().map(|l| LevelInfo { width: l.w as i64, height: l.h as i64, downsample: w0 / l.w as f64 }).collect();
+        let mut plane_pos = vec![0];
+        if zs.len() > 1 {
+            let offsets: Vec<Option<f64>> = zs.iter().map(|z| im.z_spacing_nm.map(|d| (*z as f64 - zs[nominal] as f64) * d)).collect();
+            (info.z_planes, plane_pos) = make_planes(&offsets, nominal);
+        }
         if macro_.is_some() {
             info.associated = vec!["macro".to_string()];
         }
-        Ok(ScnSource { info, main, macro_ })
+        Ok(ScnSource { info, planes, plane_pos, macro_ })
+    }
+}
+
+impl ScnSource {
+    fn plane(&self, z: u32) -> Result<&Reader, String> {
+        self.plane_pos.get(z as usize).map(|p| &self.planes[*p]).ok_or_else(|| "no such focal plane".into())
     }
 }
 
@@ -426,14 +485,14 @@ impl SlideSource for ScnSource {
         &self.info
     }
 
-    fn tile(&self, level: u32, x: u32, y: u32, _z: u32) -> Result<RgbImage, String> {
+    fn tile(&self, level: u32, x: u32, y: u32, z: u32) -> Result<RgbImage, String> {
         let (w, h) = (self.info.width, self.info.height);
         let (fx, fy, fw, fh, tw, th) = dz_tile_rect(w, h, level, x, y)?;
-        self.main.region(fx, fy, fw, fh, tw, th)
+        self.plane(z)?.region(fx, fy, fw, fh, tw, th)
     }
 
-    fn region(&self, x: i64, y: i64, w: i64, h: i64, out_w: u32, out_h: u32, _z: u32) -> Result<RgbImage, String> {
-        self.main.region(x, y, w, h, out_w, out_h)
+    fn region(&self, x: i64, y: i64, w: i64, h: i64, out_w: u32, out_h: u32, z: u32) -> Result<RgbImage, String> {
+        self.plane(z)?.region(x, y, w, h, out_w, out_h)
     }
 
     fn associated(&self, name: &str) -> Result<RgbImage, String> {
@@ -670,12 +729,48 @@ mod tests {
 
     #[test]
     fn whole_glass_scan_area_and_main_image() {
-        let im = |w: u64, h: u64, nm: f64, view: (f64, f64)| ScnImage { w, h, nm_per_px: Some(nm), levels: vec![], channels: vec![], view: Some(view) };
+        let im = |w: u64, h: u64, nm: f64, view: (f64, f64)| ScnImage { w, h, nm_per_px: Some(nm), levels: vec![], z_spacing_nm: None, channels: vec![], view: Some(view) };
         let glass = im(100, 300, 1e4, (1e6, 3e6));
         // a strip as wide as the glass, or as long, is still a part of it
         assert_eq!(scan_areas(&[glass.clone(), im(9, 9, 500.0, (1e6, 2.6e6)), im(9, 9, 500.0, (0.8e6, 3e6)), im(9, 9, 500.0, (0.95e6, 2.9e6))]), vec![1, 2]);
         // the same scale twice: the one with more pixels, not the longer one
         assert_eq!(pick_images(&[im(10, 100, 500.0, (1.0, 1.0)), im(60, 40, 500.0, (1.0, 1.0)), glass]).0, 1);
+    }
+
+    #[test]
+    fn focal_planes_are_kept_apart() {
+        // three planes, listed out of order, of a green picture: bright on the right in focus (z 4), dimmer on the
+        // left below it (z 3), and nowhere above (z 6, one plane was never scanned). 1.5 µm apart.
+        let dim = |z: u32, ifd: u32| format!(r#"<dimension sizeX="32" sizeY="16" r="0" z="{z}" c="0" ifd="{ifd}"/>"#);
+        let xml = |view: &str| {
+            format!(r##"<scn><image><pixels sizeX="32" sizeY="16">{}{}{}</pixels><view sizeX="16000" sizeY="8000"{view}/><channel index="0" rgb="#00ff00"/></image></scn>"##, dim(6, 0), dim(3, 1), dim(4, 2))
+        };
+        let dirs = || vec![dir(&[[10; 3], [10; 3]]), dir(&[[105; 3], [10; 3]]), dir(&[[10; 3], [200; 3]])];
+        let s = open_scn("z.scn", &xml(r#" spacingZ="1500""#), dirs()).unwrap();
+        let planes: Vec<(u32, Option<f64>, &str)> = s.info().z_planes.iter().map(|p| (p.index, p.offset_nm, p.label.as_str())).collect();
+        assert_eq!(planes, [(1, Some(-1500.0), "−1.5 µm"), (0, Some(0.0), "0 µm"), (2, Some(3000.0), "+3 µm")]);
+        // 10 to 200 in the plane that opens is black to full green, so 105 is half of it in every plane (stretched
+        // on its own, the plane below would be as bright as the one in focus)
+        let green = |t: &RgbImage| [t.get_pixel(8, 8).0[1], t.get_pixel(24, 8).0[1]];
+        let close = |a: [u8; 2], b: [u8; 2]| assert!(a[0].abs_diff(b[0]) < 6 && a[1].abs_diff(b[1]) < 6, "{a:?}, want {b:?}");
+        for (z, want) in [(0, [0, 255]), (1, [128, 0]), (2, [0, 0])] {
+            close(green(&s.region(0, 0, 32, 16, 32, 16, z).unwrap()), want);
+            close(green(&s.tile(crate::source::dz_max_level(32, 16), 0, 0, z).unwrap()), want);
+        }
+        assert!(s.region(0, 0, 32, 16, 32, 16, 3).is_err(), "no fourth plane");
+        // without the distance between them the planes are only numbered
+        let s = open_scn("z.scn", &xml(""), dirs()).unwrap();
+        assert_eq!(s.info().z_planes.iter().map(|p| (p.offset_nm, p.label.as_str())).collect::<Vec<_>>(), [(None, "Z 1"), (None, "Z 2"), (None, "Z 3")]);
+    }
+
+    #[test]
+    fn planes_that_dont_match_are_left_out() {
+        let level = |z, r, w, chans: &[u32]| ScnLevel { z, r, w, h: 10, ifds: chans.iter().map(|c| (*c, 0)).collect() };
+        let planes = |levels: Vec<ScnLevel>| ScnImage { w: 40, h: 10, nm_per_px: None, levels, z_spacing_nm: None, channels: vec![], view: None }.planes();
+        assert_eq!(planes(vec![level(0, 0, 40, &[0, 1]), level(0, 1, 20, &[0, 1]), level(1, 0, 40, &[0, 1])]), [0, 1]);
+        assert_eq!(planes(vec![level(0, 1, 20, &[0]), level(1, 0, 40, &[0]), level(2, 0, 40, &[0])]), [1, 2], "0 has no full resolution");
+        assert_eq!(planes(vec![level(0, 0, 40, &[0]), level(1, 0, 40, &[0, 1]), level(2, 0, 40, &[0, 1])]), [1, 2], "0 lacks a channel");
+        assert_eq!(planes(vec![level(5, 0, 40, &[0])]), [5]);
     }
 
     // ---- damaged files

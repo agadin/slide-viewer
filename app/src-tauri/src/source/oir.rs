@@ -37,7 +37,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use image::{imageops::FilterType, RgbImage};
 
-use super::cache::{cache_dir, file_key};
+use super::cache::{BuildDir, cache_dir, file_key};
 use super::plain::{MAX_PIXELS, MAX_PLAUSIBLE_MPP, MEM_PIXELS};
 use super::pyramid::{Canvas, Pyramid};
 use super::vsi::{composite, wavelength_rgb, ChanLook};
@@ -57,6 +57,8 @@ const INDEX_MARKER: u32 = 0xFFFF_FFFF;
 const MEM_PLANE_BUDGET: u64 = 384 << 20;
 /// Bump when the rendering changes, so cached disk pyramids are rebuilt.
 const RENDER_VERSION: u32 = 1;
+/// A plane too large for memory must hold at least one part in this many of the pixels it claims.
+const MIN_FILLED: u64 = 20;
 /// Disk pyramids kept in the cache (oldest are removed).
 const KEEP_DISK: usize = 6;
 const STRETCH_LO: f64 = 0.001;
@@ -504,6 +506,8 @@ pub fn time_seconds(ts: &[u32], frames: &[FrameMeta], axis: Option<(f64, f64)>) 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Chunk {
     pub file: usize,
+    /// where its bytes go in the plane, as its UID block says
+    pub at: u64,
     pub offset: u64,
     pub len: u64,
 }
@@ -550,7 +554,7 @@ pub fn read_blocks(f: &File, file_index: usize, with_meta: bool) -> Result<Block
                     continue;
                 }
                 let m = read_vec(f, off + 8, 12.min(len as usize))?;
-                let Some(ulen) = u32_at(&m, 8) else { continue };
+                let (Some(at), Some(ulen)) = (u32_at(&m, 0), u32_at(&m, 8)) else { continue };
                 if ulen as u64 + 12 > len {
                     continue;
                 }
@@ -567,7 +571,7 @@ pub fn read_blocks(f: &File, file_index: usize, with_meta: bool) -> Result<Block
                 i += 1;
                 let plen = (u32_at(&ph, 0).unwrap() as u64).min(end.saturating_sub(poff + 8));
                 if let Some(u) = parse_uid(&uid) {
-                    out.pixels.push((u, Chunk { file: file_index, offset: poff + 8, len: plen }));
+                    out.pixels.push((u, Chunk { file: file_index, at: at as u64, offset: poff + 8, len: plen }));
                 }
             }
             BLOCK_FRAME => {
@@ -772,7 +776,10 @@ impl OirSource {
             }
         }
 
-        // planes: chunks in chunk order, each with its byte offset in the plane
+        // planes: chunks in chunk order, each with its byte offset in the plane. The stored offsets are used, so
+        // a missing chunk leaves a dark band and doesn't move the rest; if they make no sense (overlapping, or
+        // past the plane) the chunks follow each other
+        let plane_bytes = width as u64 * height as u64 * depth as u64;
         let zpos = |z: u32| zs.binary_search(&z).unwrap();
         let tpos = |t: u32| ts.binary_search(&t).unwrap();
         let mut grouped: HashMap<(usize, usize, usize), Vec<(u32, Chunk)>> = HashMap::new();
@@ -786,10 +793,11 @@ impl OirSource {
                 v.sort_by_key(|(n, _)| *n);
                 v.dedup_by_key(|(n, _)| *n);
                 let mut at = 0;
+                let stored = v.windows(2).all(|w| w[0].1.at + w[0].1.len <= w[1].1.at) && v.iter().all(|(_, c)| c.at < plane_bytes);
                 let chunks = v
                     .into_iter()
                     .map(|(_, c)| {
-                        let s = at;
+                        let s = if stored { c.at } else { at };
                         at += c.len;
                         (s, c)
                     })
@@ -797,6 +805,12 @@ impl OirSource {
                 (k, chunks)
             })
             .collect();
+        // a big plane is composed on disk first: a damaged size mustn't fill the disk with black (a scan that was
+        // stopped early still opens)
+        let most = planes_map.values().map(|v| v.iter().map(|(_, c)| c.len).sum::<u64>()).max().unwrap_or(0);
+        if width as u64 * height as u64 > MEM_PIXELS && most < plane_bytes / MIN_FILLED {
+            return Err(format!("{path}: damaged OIR file: it says {width} × {height} pixels but holds almost none of them"));
+        }
 
         // focal planes: the Z step, else the frames' Z positions
         let nominal = (zs.len() - 1) / 2;
@@ -961,12 +975,11 @@ impl OirSource {
                 p
             } else {
                 prune(&root, &self.path);
-                std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-                let _ = std::fs::remove_file(dir.join("complete"));
+                let build = BuildDir::new(dir.clone())?;
                 let mut c = Canvas::disk(&dir.join("L0.rgb"), w, h)?;
                 self.paint(tp, zp, &mut c)?;
                 let p = Pyramid::on_disk(c, &dir, MEM_PIXELS / 4)?;
-                std::fs::write(dir.join("complete"), format!("{w} {h}")).map_err(|e| e.to_string())?;
+                build.finish(w, h)?;
                 p
             }
         } else {
@@ -1789,5 +1802,57 @@ pub(crate) mod tests {
                 s.overview(512, t * T_STRIDE).unwrap().save(Path::new(&d).join(format!("{name}.t{t}.png"))).unwrap();
             }
         }
+    }
+
+    /// One 4 x 6 plane of 16-bit samples, 1000 per row number, in one block per row; `edit` changes the file's
+    /// blocks before the index is written.
+    fn rows_file(name: &str, w: u32, h: u32, edit: impl Fn(&mut Writer)) -> Result<OirSource, String> {
+        let mut wr = Writer::new();
+        wr.metadata(&[(None, image_props(&[(G1, "CH1", Some((500, 540)))], w, h, 0.5, 1.0))]);
+        wr.frame(&frame_props("z001", w, h, 0.0));
+        let bytes: Vec<u8> = (0..6u16).flat_map(|y| [y * 1000; 4]).flat_map(|v| v.to_le_bytes()).collect();
+        wr.plane("z001", G1, &bytes, 8);
+        edit(&mut wr);
+        let p = std::env::temp_dir().join(format!("sv-oir-{name}-{}.oir", std::process::id()));
+        std::fs::write(&p, wr.finish()).unwrap();
+        let r = OirSource::open(p.to_str().unwrap());
+        let _ = std::fs::remove_file(&p);
+        r
+    }
+
+    fn row_values(s: &OirSource) -> Vec<u16> {
+        s.read_rows(&s.planes_map[&(0, 0, 0)], 0, 6).unwrap().chunks(4).map(|r| r[3]).collect()
+    }
+
+    // offsets[0] and [1] are the metadata and the frame; row k is offsets[2 + 2k] (UID) and the one after it (pixels)
+
+    #[test]
+    fn a_missing_block_leaves_the_rest_in_place() {
+        assert_eq!(row_values(&rows_file("rows", 4, 6, |_| {}).unwrap()), [0, 1000, 2000, 3000, 4000, 5000]);
+        let s = rows_file("gap", 4, 6, |w| drop(w.offsets.drain(6..8))).unwrap();
+        assert_eq!(row_values(&s), [0, 1000, 0, 3000, 4000, 5000], "row 2 is missing, the others stay");
+        let s = rows_file("first", 4, 6, |w| drop(w.offsets.drain(2..4))).unwrap();
+        assert_eq!(row_values(&s), [0, 1000, 2000, 3000, 4000, 5000], "row 0 is missing (and dark anyway)");
+    }
+
+    #[test]
+    fn stored_places_that_make_no_sense() {
+        // every block says it starts the plane, or one is far outside it: they follow each other instead
+        let set = |w: &mut Writer, row: usize, at: u32| {
+            let o = w.offsets[2 + 2 * row] as usize + 8;
+            w.buf[o..o + 4].copy_from_slice(&at.to_le_bytes());
+        };
+        let want = [0, 1000, 2000, 3000, 4000, 5000];
+        assert_eq!(row_values(&rows_file("zero", 4, 6, |w| (0..6).for_each(|r| set(w, r, 0))).unwrap()), want);
+        assert_eq!(row_values(&rows_file("far", 4, 6, |w| set(w, 5, 48)).unwrap()), want);
+    }
+
+    #[test]
+    fn a_claimed_size_without_the_pixels() {
+        // 48 bytes of samples; 16384 x 16384 would need 512 MB, and a cache file of 768 MB
+        let e = rows_file("huge", 16384, 16384, |_| {}).err().unwrap();
+        assert!(e.contains("damaged") && e.contains("16384"), "{e}");
+        // small ones are composed in memory and just show what there is
+        assert!(rows_file("small", 200, 200, |_| {}).is_ok());
     }
 }

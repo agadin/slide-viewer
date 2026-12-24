@@ -13,7 +13,7 @@
 
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::{BufReader, Read};
+use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
 use std::sync::Mutex;
 
@@ -22,7 +22,7 @@ use tiff::decoder::{Decoder, DecodingResult, Limits};
 use tiff::tags::Tag;
 use tiff::ColorType;
 
-use super::cache::{cache_dir, file_key};
+use super::cache::{cache_dir, file_key, BuildDir};
 use super::pyramid::{Canvas, Pyramid};
 use super::{dz_max_level, dz_tile_rect, fit, LevelInfo, SlideSource, SourceInfo, TILE_SIZE};
 
@@ -34,6 +34,10 @@ pub const MAX_PIXELS: u64 = 1 << 36;
 const KEEP_DISK_PYRAMIDS: usize = 6;
 /// Largest plausible µm/px for a micrograph; coarser calibrations are ignored.
 pub const MAX_PLAUSIBLE_MPP: f64 = 50.0;
+
+/// Changes when the pixels made from the same file do, so older disk pyramids aren't used again.
+/// 2: greyscale TIFFs that store white as 0 are no longer negatives.
+const RENDER_VERSION: u32 = 2;
 
 static DISK_BUILD: Mutex<()> = Mutex::new(());
 
@@ -106,27 +110,31 @@ impl SlideSource for PlainSource {
 
 // ---------------------------------------------------------------- level-0 sinks
 
-/// Decides memory vs disk for a w × h image and returns the level-0 canvas, plus the disk dir
-/// when it is a disk pyramid. `Ok(Err(pyr))` = a finished disk pyramid from an earlier run.
-fn level0_canvas(path: &str, w: u32, h: u32) -> Result<(Canvas, Option<std::path::PathBuf>), String> {
+/// The disk-pyramid folder of a file: changes with the file and with `RENDER_VERSION`.
+fn cache_key(path: &str) -> String {
+    format!("{}-r{RENDER_VERSION}", file_key(path))
+}
+
+/// Decides memory vs disk for a w × h image and returns the level-0 canvas, after the disk folder
+/// when it is a disk pyramid (in this order: see `BuildDir`).
+fn level0_canvas(path: &str, w: u32, h: u32) -> Result<(Option<BuildDir>, Canvas), String> {
     let px = w as u64 * h as u64;
     if px > MAX_PIXELS {
         return Err(format!("image too large ({w} × {h})"));
     }
     if px <= MEM_PIXELS {
-        return Ok((Canvas::mem(w, h), None));
+        return Ok((None, Canvas::mem(w, h)));
     }
     let root = cache_dir("plain");
     prune_disk_cache(&root);
-    let dir = root.join(file_key(path));
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let _ = std::fs::remove_file(dir.join("complete"));
-    Ok((Canvas::disk(&dir.join("L0.rgb"), w, h)?, Some(dir)))
+    let build = BuildDir::new(root.join(cache_key(path)))?;
+    let canvas = Canvas::disk(&build.path().join("L0.rgb"), w, h)?;
+    Ok((Some(build), canvas))
 }
 
 /// A disk pyramid finished by an earlier run (file unchanged).
 fn cached_disk_pyramid(path: &str) -> Option<Pyramid> {
-    let dir = cache_dir("plain").join(file_key(path));
+    let dir = cache_dir("plain").join(cache_key(path));
     let meta = std::fs::read_to_string(dir.join("complete")).ok()?;
     let mut it = meta.split_whitespace().map(|s| s.parse::<u32>().ok());
     let (w, h) = (it.next()??, it.next()??);
@@ -135,14 +143,14 @@ fn cached_disk_pyramid(path: &str) -> Option<Pyramid> {
     Pyramid::on_disk(l0, &dir, MEM_PIXELS / 4).ok()
 }
 
-fn finish(canvas: Canvas, dir: Option<std::path::PathBuf>) -> Result<Pyramid, String> {
+fn finish(build: Option<BuildDir>, canvas: Canvas) -> Result<Pyramid, String> {
     match canvas {
         Canvas::Mem(img) => Pyramid::in_memory(img),
         disk => {
-            let dir = dir.ok_or("missing cache dir")?;
+            let build = build.ok_or("missing cache dir")?;
             let (w, h) = disk.size();
-            let p = Pyramid::on_disk(disk, &dir, MEM_PIXELS / 4)?;
-            std::fs::write(dir.join("complete"), format!("{w} {h}")).map_err(|e| e.to_string())?;
+            let p = Pyramid::on_disk(disk, build.path(), MEM_PIXELS / 4)?;
+            build.finish(w, h)?;
             Ok(p)
         }
     }
@@ -195,7 +203,7 @@ fn open_raster(path: &str) -> Result<(Pyramid, Option<(f64, f64)>), String> {
     }
     let rgb = flatten_alpha(img);
     let (w, h) = rgb.dimensions();
-    let (mut canvas, dir) = level0_canvas(path, w, h)?;
+    let (build, mut canvas) = level0_canvas(path, w, h)?;
     match &mut canvas {
         Canvas::Mem(c) => *c = rgb,
         disk => {
@@ -203,7 +211,7 @@ fn open_raster(path: &str) -> Result<(Pyramid, Option<(f64, f64)>), String> {
             drop(rgb);
         }
     }
-    Ok((finish(canvas, dir)?, mpp))
+    Ok((finish(build, canvas)?, mpp))
 }
 
 /// RGB over white (transparent PNG/WebP areas become white, not black).
@@ -233,8 +241,12 @@ fn read_head(path: &str, n: usize) -> std::io::Result<Vec<u8>> {
 // ---------------------------------------------------------------- TIFF (tiff crate, chunked)
 
 fn open_tiff(path: &str) -> Result<(Pyramid, Option<(f64, f64)>), String> {
-    let f = File::open(path).map_err(|e| e.to_string())?;
-    let mut d = Decoder::new(BufReader::new(f)).map_err(|e| e.to_string())?.with_limits(Limits::unlimited());
+    let mut f = File::open(path).map_err(|e| e.to_string())?;
+    // the `tiff` crate refuses palette images, but reads the same file as greyscale: the samples it then
+    // returns are the palette indices
+    let palette = palette_tag(&mut f);
+    f.seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
+    let mut d = Decoder::new(Patched { inner: BufReader::new(f), pos: 0, patch: palette }).map_err(|e| e.to_string())?.with_limits(Limits::unlimited());
     let (w, h) = d.dimensions().map_err(|e| e.to_string())?;
     let ct = d.colortype().map_err(|e| e.to_string())?;
     let mpp = tiff_mpp(&mut d);
@@ -243,13 +255,27 @@ fn open_tiff(path: &str) -> Result<(Pyramid, Option<(f64, f64)>), String> {
             return Err("planar TIFF".into());
         }
     }
-    let colormap = if matches!(ct, ColorType::Palette(_)) { d.get_tag_u16_vec(Tag::ColorMap).ok() } else { None };
+    let index_bits = match (palette, ct) {
+        (None, _) => None,
+        (Some(_), ColorType::Gray(b @ (1 | 2 | 4 | 8 | 16))) => Some(b),
+        _ => return Err(format!("unsupported palette TIFF ({ct:?})")),
+    };
+    let colormap = match index_bits {
+        Some(b) => {
+            let cm = d.get_tag_u16_vec(Tag::ColorMap).map_err(|e| format!("palette TIFF without a colour map: {e}"))?;
+            if cm.len() != 3 << b {
+                return Err(format!("palette TIFF with a colour map of {} values", cm.len()));
+            }
+            Some(cm)
+        }
+        None => None,
+    };
 
     let _guard = DISK_BUILD.lock().unwrap();
     if let Some(p) = cached_disk_pyramid(path) {
         return Ok((p, mpp));
     }
-    let (mut canvas, dir) = level0_canvas(path, w, h)?;
+    let (build, mut canvas) = level0_canvas(path, w, h)?;
     let (cw, ch) = d.chunk_dimensions();
     let tiled = matches!(d.get_chunk_type(), tiff::decoder::ChunkType::Tile);
     let n = if tiled { d.tile_count() } else { d.strip_count() }.map_err(|e| e.to_string())?;
@@ -257,12 +283,86 @@ fn open_tiff(path: &str) -> Result<(Pyramid, Option<(f64, f64)>), String> {
     for i in 0..n {
         let (dw, dh) = d.chunk_data_dimensions(i);
         let data = d.read_chunk(i).map_err(|e| e.to_string())?;
+        let (data, ct) = match index_bits {
+            Some(b) => (unpack_indices(data, b, dw as usize), ColorType::Palette(b)),
+            None => (data, ct),
+        };
         // not white_is_zero: `read_chunk` has already turned those the right way round
         let rgb = samples_to_rgb(data, ct, (dw * dh) as usize, colormap.as_deref(), false)?;
         let (x, y) = if tiled { ((i % across) * cw, (i / across) * ch) } else { (0, i * ch) };
         canvas.write_rect(x, y, dw, dh, &rgb)?;
     }
-    Ok((finish(canvas, dir)?, mpp))
+    Ok((finish(build, canvas)?, mpp))
+}
+
+/// Where a palette TIFF says that it is one (its first directory's PhotometricInterpretation, 3), and the two
+/// bytes that say greyscale (1) instead. None for every other TIFF.
+fn palette_tag(f: &mut File) -> Option<(u64, [u8; 2])> {
+    let mut head = [0u8; 16];
+    let n = f.read(&mut head).ok()?;
+    let le = match head.get(..2)? {
+        b"II" => true,
+        b"MM" => false,
+        _ => return None,
+    };
+    let num = |b: &[u8]| if le { b.iter().rev().fold(0u64, |a, v| a << 8 | *v as u64) } else { b.iter().fold(0u64, |a, v| a << 8 | *v as u64) };
+    let (dir, count_len, entry_len, value_at) = match num(&head[2..4]) {
+        42 if n >= 8 => (num(&head[4..8]), 2usize, 12usize, 8usize),
+        43 if n >= 16 => (num(&head[8..16]), 8, 20, 12),
+        _ => return None,
+    };
+    f.seek(SeekFrom::Start(dir)).ok()?;
+    let mut count = vec![0u8; count_len];
+    f.read_exact(&mut count).ok()?;
+    let mut entries = vec![0u8; num(&count).min(4096) as usize * entry_len];
+    f.read_exact(&mut entries).ok()?;
+    let k = entries.chunks_exact(entry_len).position(|e| num(&e[..2]) == Tag::PhotometricInterpretation.to_u16() as u64)?;
+    let at = k * entry_len + value_at;
+    (num(&entries[at..at + 2]) == 3).then_some((dir + (count_len + at) as u64, if le { [1, 0] } else { [0, 1] }))
+}
+
+/// A file read with two of its bytes replaced (`patch`: where, and by what).
+struct Patched<R> {
+    inner: R,
+    pos: u64,
+    patch: Option<(u64, [u8; 2])>,
+}
+
+impl<R: Read> Read for Patched<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        if let Some((at, with)) = self.patch {
+            for (k, v) in with.iter().enumerate() {
+                let p = at + k as u64;
+                if p >= self.pos && p - self.pos < n as u64 {
+                    buf[(p - self.pos) as usize] = *v;
+                }
+            }
+        }
+        self.pos += n as u64;
+        Ok(n)
+    }
+}
+
+impl<R: Seek> Seek for Patched<R> {
+    fn seek(&mut self, to: SeekFrom) -> std::io::Result<u64> {
+        self.pos = self.inner.seek(to)?;
+        Ok(self.pos)
+    }
+}
+
+/// Palette indices of `bits` bits (1, 2 or 4: packed from the high end, each row starting on a new byte) of rows
+/// `w` pixels wide, one per value. 8 and 16 bits are that already.
+fn unpack_indices(data: DecodingResult, bits: u8, w: usize) -> DecodingResult {
+    match data {
+        DecodingResult::U8(v) if bits < 8 && w > 0 => {
+            let bits = bits as usize;
+            let mask = (1u8 << bits) - 1;
+            let row = |r: &[u8]| (0..w.min(r.len() * 8 / bits)).map(|x| r[x * bits / 8] >> (8 - bits - x * bits % 8) & mask).collect::<Vec<u8>>();
+            DecodingResult::U8(v.chunks((w * bits).div_ceil(8)).flat_map(row).collect())
+        }
+        d => d,
+    }
 }
 
 /// Decoded TIFF samples → packed RGB8 (n pixels).
@@ -285,6 +385,8 @@ pub fn samples_to_rgb(data: DecodingResult, ct: ColorType, n: usize, colormap: O
     if samples.len() < n * spp {
         return Err("short TIFF chunk".into());
     }
+    // colour maps are 16-bit, but some programs write 8-bit values into them (libtiff allows for it too)
+    let map_shift = if colormap.is_some_and(|m| m.iter().all(|v| *v < 256)) { 0 } else { 8 };
     let mut out = Vec::with_capacity(n * 3);
     for p in samples.chunks_exact(spp).take(n) {
         match ct {
@@ -296,7 +398,7 @@ pub fn samples_to_rgb(data: DecodingResult, ct: ColorType, n: usize, colormap: O
                 let cm = colormap.ok_or("palette TIFF without a colour map")?;
                 let k = cm.len() / 3;
                 let i = (p[0] as usize).min(k.saturating_sub(1));
-                out.extend_from_slice(&[(cm[i] >> 8) as u8, (cm[k + i] >> 8) as u8, (cm[2 * k + i] >> 8) as u8]);
+                out.extend_from_slice(&[cm[i], cm[k + i], cm[2 * k + i]].map(|v| (v >> map_shift) as u8));
             }
             ColorType::RGBA(_) => {
                 let a = to8(p[3]) as u32;
@@ -687,7 +789,7 @@ mod tests {
         eprintln!("first open {first:?}, reopen {second:?}");
         assert!(second < first);
         assert_eq!(again.tile(max, 20, 17, 0).unwrap(), t);
-        let _ = std::fs::remove_dir_all(cache_dir("plain").join(file_key(path)));
+        let _ = std::fs::remove_dir_all(cache_dir("plain").join(cache_key(path)));
         let _ = std::fs::remove_file(&p);
     }
 
@@ -699,11 +801,11 @@ mod tests {
         pattern(10, 10).save(&p).unwrap();
         let path = p.to_str().unwrap();
         assert!(cached_disk_pyramid(path).is_none());
-        let dir = cache_dir("plain").join(file_key(path));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = cache_dir("plain").join(cache_key(path));
+        let build = BuildDir::new(dir.clone()).unwrap();
         let mut c = Canvas::disk(&dir.join("L0.rgb"), 10, 10).unwrap();
         c.write_rect(0, 0, 10, 10, pattern(10, 10).as_raw()).unwrap();
-        finish(c, Some(dir.clone())).unwrap();
+        finish(Some(build), c).unwrap();
         let again = cached_disk_pyramid(path).expect("reused");
         assert_eq!(again.levels[0].size(), (10, 10));
         let _ = std::fs::remove_dir_all(&dir);
@@ -750,6 +852,100 @@ mod tests {
         let bits = [255, 0, 255, 0, 0, 0, 0, 0, 255u8];
         assert_eq!(greys(&pixels(&d, &one(1))), bits.map(|g| [g; 3]));
         assert_eq!(greys(&pixels(&d, &one(0))), bits.map(|g| [255 - g; 3]));
+    }
+
+    /// Palette images: every pixel is an index into the file's own colour map.
+    #[test]
+    fn palette_tiffs() {
+        let d = TestDir::new("plain-palette");
+        let px = |dir: &Dir| pixels(&d, dir).pixels().map(|p| p.0).collect::<Vec<_>>();
+        // the map holds all reds, then all greens, then all blues
+        let map = |bits: u16, colours: &[(usize, [u16; 3])]| {
+            let n = 1usize << bits;
+            let mut m = vec![0u16; 3 * n];
+            for (i, c) in colours {
+                for k in 0..3 {
+                    m[k * n + i] = c[k];
+                }
+            }
+            (320, V::Short(m))
+        };
+        let (red, teal, white) = ([0xFF00, 0, 0], [0x1200, 0x8000, 0x80FF], [0xFFFF; 3]);
+        let (r, t, w, k) = ([255, 0, 0], [0x12, 0x80, 0x80], [255; 3], [0; 3]);
+        let mut dir = raw_dir(2, 2, 3, &[8], 1, vec![vec![200, 0], vec![7, 255]]);
+        dir.push(map(8, &[(200, red), (7, teal), (255, white)]));
+        assert_eq!(px(&dir), [r, k, t, w]);
+        // 4 bits: two pixels a byte, the first in the high half, and each row starts on a new byte
+        let mut dir = raw_dir(3, 2, 3, &[4], 2, vec![vec![0x5A, 0xF0, 0x0A, 0x50]]);
+        dir.push(map(4, &[(5, red), (10, teal), (15, white)]));
+        assert_eq!(px(&dir), [r, t, w, k, t, r]);
+        let mut dir = raw_dir(5, 1, 3, &[2], 1, vec![vec![0b00_01_10_11, 0b10_00_00_00]]);
+        dir.push(map(2, &[(1, red), (2, teal), (3, white)]));
+        assert_eq!(px(&dir), [k, r, t, w, t]);
+        let mut dir = raw_dir(9, 1, 3, &[1], 1, vec![vec![0b1010_0000, 0b1000_0000]]);
+        dir.push(map(1, &[(0, teal), (1, red)]));
+        assert_eq!(px(&dir), [r, t, r, t, t, t, t, t, r]);
+        // some programs write 0-255 into the 16-bit map
+        let mut dir = raw_dir(2, 1, 3, &[8], 1, vec![vec![1, 2]]);
+        dir.push(map(8, &[(1, [255, 0, 9]), (2, [1, 2, 3])]));
+        assert_eq!(px(&dir), [[255, 0, 9], [1, 2, 3]]);
+        // no map, or one of the wrong size: an error
+        let bad = raw_dir(2, 1, 3, &[8], 1, vec![vec![1, 2]]);
+        assert!(PlainSource::open(&d.file("a.tif", &tiff(std::slice::from_ref(&bad)))).is_err());
+        let mut bad = bad;
+        bad.push(map(4, &[]));
+        assert!(PlainSource::open(&d.file("b.tif", &tiff(std::slice::from_ref(&bad)))).is_err());
+    }
+
+    /// The tag is found in both byte orders and in BigTIFF, and only when it says palette.
+    #[test]
+    fn palette_tag_places() {
+        let d = TestDir::new("plain-palette-tag");
+        let find = |b: &[u8]| palette_tag(&mut File::open(d.file("t.tif", b)).unwrap());
+        // big-endian, directory at 8: one other tag, then 262 SHORT x1 = 3 (value at 8 + 2 + 12 + 8)
+        let mut be = b"MM\0\x2a\0\0\0\x08\0\x02".to_vec();
+        be.extend([1, 0, 0, 3, 0, 0, 0, 1, 0, 5, 0, 0]);
+        be.extend([1, 6, 0, 3, 0, 0, 0, 1, 0, 3, 0, 0]);
+        assert_eq!(find(&be), Some((30, [0, 1])));
+        be[31] = 2;
+        assert_eq!(find(&be), None, "RGB");
+        // BigTIFF, little-endian, directory at 16: value at 16 + 8 + 12
+        let mut big = b"II\x2b\0\x08\0\0\0\x10\0\0\0\0\0\0\0".to_vec();
+        big.extend(1u64.to_le_bytes());
+        big.extend([6, 1, 3, 0, 1, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(find(&big), Some((36, [1, 0])));
+        for cut in 0..big.len() {
+            assert_eq!(find(&big[..cut]), None, "cut at {cut}");
+        }
+    }
+
+    /// Two bytes read as something else, however the reads fall.
+    #[test]
+    fn patched_reads() {
+        let bytes: Vec<u8> = (0..10).collect();
+        for chunk in 1..=10 {
+            let mut p = Patched { inner: std::io::Cursor::new(&bytes), pos: 0, patch: Some((4, [40, 50])) };
+            for from in [0u64, 5, 6, 3] {
+                p.seek(SeekFrom::Start(from)).unwrap();
+                let mut got = Vec::new();
+                let mut buf = vec![0; chunk];
+                while let Ok(n @ 1..) = p.read(&mut buf) {
+                    got.extend_from_slice(&buf[..n]);
+                }
+                assert_eq!(got, [0, 1, 2, 3, 40, 50, 6, 7, 8, 9][from as usize..], "{chunk} bytes at a time from {from}");
+            }
+        }
+    }
+
+    /// A very large image that turns out to be damaged leaves nothing in the cache.
+    #[test]
+    fn failed_large_image_leaves_no_files() {
+        let d = TestDir::new("plain-fail");
+        // 8192 x 8193 grey in two strips, the second cut short
+        let dir = raw_dir(8192, 8193, 1, &[8], 8192, vec![vec![7; 8192 * 8192], vec![7; 10]]);
+        let path = d.file("cut.tif", &tiff(std::slice::from_ref(&dir)));
+        assert!(PlainSource::open(&path).is_err());
+        assert!(!cache_dir("plain").join(cache_key(&path)).exists());
     }
 
     /// Colour layouts, each written by hand.
@@ -964,19 +1160,22 @@ mod tests {
     fn disk_pyramids() {
         let d = TestDir::new("plain-disk");
         let path = d.file("big.png", b"not opened here");
-        let dir = cache_dir("plain").join(file_key(&path));
+        let dir = cache_dir("plain").join(cache_key(&path));
         // one row more than 64 Mpx
-        let (canvas, on_disk) = level0_canvas(&path, 8192, 8193).unwrap();
+        let (on_disk, canvas) = level0_canvas(&path, 8192, 8193).unwrap();
         assert!(matches!(canvas, Canvas::Disk { .. }) && canvas.size() == (8192, 8193));
-        assert_eq!(on_disk.as_deref(), Some(dir.as_path()));
+        assert_eq!(on_disk.as_ref().map(|b| b.path()), Some(dir.as_path()));
         assert!(cached_disk_pyramid(&path).is_none(), "not finished");
         drop(canvas);
         std::fs::write(dir.join("complete"), "8192 8193").unwrap();
-        drop(level0_canvas(&path, 8192, 8193).unwrap());
+        let again = level0_canvas(&path, 8192, 8193).unwrap();
         assert!(!dir.join("complete").exists(), "starting again takes the mark away");
-        let _ = std::fs::remove_dir_all(&dir);
+        let (build, canvas) = again;
+        drop(canvas);
+        drop(build);
+        assert!(!dir.exists(), "never finished: nothing stays");
         assert!(level0_canvas(&path, 1 << 18, (1 << 18) + 1).is_err(), "more than 2^36 px");
-        let (canvas, on_disk) = level0_canvas(&path, 30, 20).unwrap();
+        let (on_disk, canvas) = level0_canvas(&path, 30, 20).unwrap();
         assert!(matches!(canvas, Canvas::Mem(_)) && on_disk.is_none() && !dir.exists());
     }
 
