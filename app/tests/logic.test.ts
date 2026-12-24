@@ -33,6 +33,7 @@ import "./longpress.test";
 import "./web-platform.test";
 import "./retention.test";
 import "./web-store.test";
+import "./webtiles.test";
 // ==== end web-demo ====
 
 await run();
