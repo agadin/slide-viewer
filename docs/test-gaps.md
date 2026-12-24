@@ -131,18 +131,28 @@ Not tested:
 - [x] O8. `npm run test:logic` hung now and then. Very likely cause: `xmllint` was given its text through a pipe, and on
   macOS the end of that input sometimes never arrives (seen in 5 captured hangs; the first one wasn't captured). It
   reads a file now. `tests/run-logic.mjs` stops a run that gets stuck, names the test and fails (`TEST_LIMIT_S`).
-- [ ] O9. No mutation test yet: `keys`, `browser`, `settings`, `a11y`, `announce`, `focus`, `longpress`.
+- [x] O9. Mutation tests of `keys`, `browser`, `a11y`, `announce`, `focus` and `longpress`: 16% to 69% before, 85% to 96%
+  now. `settings`: 15% before, 63% now (the rest is mostly the option lists in Preferences). Five bugs found and
+  fixed. Not covered: focus on iPad and real touch input (#30).
 
-Found by O7, not changed:
+Found by O7:
 
-- [ ] O10. CZI: without display settings, 12-bit images look very dark (only the high byte of 16 bits is shown).
-- [ ] O11. Web: when the browser refuses storage, annotations are kept in memory only, and only the console says so.
-- [ ] O12. Palette (indexed-colour) TIFFs don't open: the `tiff` crate refuses them.
-- [ ] O13. A greyscale TIFF that opened as a negative before #26 can keep its old thumbnail (and above 64 megapixels
-  its old cached picture) until the file changes or the cache is cleared.
-- [ ] O14. SCN: the `z` attribute is ignored, so the planes of a z-stack would be blended. No sample to confirm it.
-- [ ] O15. OIR: a missing pixel block shifts the rest of that plane, and a damaged file that claims a huge size can
-  write a very large cache file.
-- [ ] O16. CZI: with an even number of planes, the first one shown is labelled half a step off zero.
-- [ ] O17. A very large plain image that fails to open leaves its partial cache file until it is pruned (from reading
-  the code).
+- [x] O10. CZI: 16-bit channels without display settings are stretched to their own range; 12-bit ones looked nearly
+  black (#29).
+- [x] O11. Web: when the browser refuses storage, the student is told, "Saved" isn't shown, and the browser asks before
+  the page closes with annotations. Tried in Chromium only (#28).
+- [x] O12. Palette (indexed-colour) TIFFs open (#29).
+- [x] O13. TIFFs that opened as negatives before #26 get a new thumbnail and a new cached picture (#29).
+- [x] O14. SCN: the planes of a fluorescence z-stack are kept apart. Tested on hand-built files only: no real sample.
+  Brightfield ones go through OpenSlide on the desktop, which shows only the first plane (#29).
+- [x] O15. OIR: pixel blocks go where the file says, so a missing one no longer shifts the rest, and a large image with
+  almost none of the pixels it claims is refused (#29).
+- [x] O16. CZI: the plane that opens is 0 µm, also with an even number of planes (#29).
+- [x] O17. A large image that fails to open removes its unfinished cache files (#29).
+
+Found by O9, from reading the code, not changed:
+
+- [ ] O18. Needs a decision: on a slide tilted in 3D the annotation layer's keys are off, but Delete still removes the
+  selected annotations (`keys.ts`). Undo brings them back.
+- [ ] O19. Preferences: `mergeSettings` fills in defaults one level deep, so a setting added later inside
+  `viewer.snapshot` or `filters.autoOnOpen` would be missing for existing users. Nothing is wrong today.
