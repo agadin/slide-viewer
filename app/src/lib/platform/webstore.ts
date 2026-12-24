@@ -52,7 +52,14 @@ export function indexedDbStore(name = "slide-viewer"): KeyValueStore {
   const tx = async <T>(mode: IDBTransactionMode, f: (s: IDBObjectStore) => IDBRequest<T>): Promise<T | null> => {
     const d = await open();
     if (!d) return null;
-    return req(f(d.transaction("files", mode).objectStore("files")));
+    const t = d.transaction("files", mode);
+    const r = f(t.objectStore("files"));
+    if (mode === "readonly") return req(r);
+    // written only once the transaction is complete: a full disk can still undo it after the request succeeded
+    return new Promise<T>((ok, fail) => {
+      t.oncomplete = () => ok(r.result);
+      t.onabort = () => fail(t.error ?? r.error ?? new Error("the browser didn't save it"));
+    });
   };
   let persisted = false;
   return {

@@ -196,12 +196,14 @@ export interface Store {
 
 /** ids of slides the backend holds open for us (the backend reuses one id per path) */
 const backendOpen = new Set<number>();
+/** counts openSlide calls: of two images of one file picked quickly, only the last one is shown */
+let openCalls = 0;
 /**
- * Close every backend slide except the one shown. While another open is still in flight (`pending`), only
- * slides that are not the shown one are closed when that one exists; the pending open releases the rest.
+ * Close every backend slide except the one shown. While another open is still in flight (`pending`) nothing is
+ * closed: that open may be given the id of a slide that is already open, and it cleans up when it ends.
  */
 function releaseHidden(shown: number | null, pending: boolean) {
-  if (pending && shown === null) return; // the newest open hasn't finished: it will clean up when it does
+  if (pending) return;
   for (const id of [...backendOpen]) {
     if (id === shown) continue;
     backendOpen.delete(id);
@@ -226,6 +228,7 @@ export const useStore = create<Store>((set, get) => ({
   setUi: (p) => set((s) => ({ ui: { ...s.ui, ...p } })),
 
   openSlide: async (path, series = 0) => {
+    const call = ++openCalls;
     await get().flushAll();
     // another image of the same file (Image / Position picker): keep the annotations and the view's
     // rotation; the annotations belong to the file
@@ -235,7 +238,7 @@ export const useStore = create<Store>((set, get) => ({
       try {
         const info = await backend.openSlide(path, series);
         backendOpen.add(info.id);
-        if (get().slide.path === path)
+        if (get().slide.path === path && call === openCalls)
           set((s) => ({
             // no openNonce bump: that means "a new file opened" (reload its annotations, announce it)
             slide: { ...s.slide, info, loading: false },
@@ -243,7 +246,7 @@ export const useStore = create<Store>((set, get) => ({
             filters: { ...s.filters, auto: initialAuto, analysis: null },
           }));
       } catch (e) {
-        if (get().slide.path === path) set((s) => ({ slide: { ...s.slide, info: prev, loading: false }, ui: { ...s.ui, toast: { text: String(e), kind: "error" } } }));
+        if (get().slide.path === path && call === openCalls) set((s) => ({ slide: { ...s.slide, info: prev, loading: false }, ui: { ...s.ui, toast: { text: String(e), kind: "error" } } }));
       }
       releaseHidden(get().slide.info?.id ?? null, get().slide.loading);
       return;
