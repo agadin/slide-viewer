@@ -25,6 +25,8 @@ pub mod vsi;
 pub mod zvi;
 #[cfg(all(test, not(target_os = "ios")))]
 mod compare_tests;
+#[cfg(test)]
+pub(crate) mod fixtures;
 
 use std::collections::HashMap;
 use std::io::Cursor;
