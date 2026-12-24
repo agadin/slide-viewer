@@ -122,4 +122,6 @@ Not tested:
 - [x] O6. The new Rust tests on Windows: CI ran them (#18), all pass.
 - [ ] O7. The slide format readers (`app/src-tauri/src/source/`) and the other TypeScript modules: no mutation
   test yet.
-- [ ] O8. `npm run test:logic` hung once (no output, no CPU) and then ran cleanly more than 30 times. Cause unknown.
+- [x] O8. `npm run test:logic` hung now and then. Very likely cause: `xmllint` was given its text through a pipe, and on
+  macOS the end of that input sometimes never arrives (seen in 5 captured hangs; the first one wasn't captured). It
+  reads a file now. `tests/run-logic.mjs` stops a run that gets stuck, names the test and fails (`TEST_LIMIT_S`).
