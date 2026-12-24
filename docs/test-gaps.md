@@ -122,8 +122,27 @@ Not tested:
   76% and 98%; the rest change nothing the app does. Not covered: the native menu event, and that `App.tsx`
   mounts them.
 - [x] O6. The new Rust tests on Windows: CI ran them (#18), all pass.
-- [ ] O7. The slide format readers (`app/src-tauri/src/source/`) and the other TypeScript modules: no mutation
-  test yet.
+- [x] O7. Mutation tests of the slide readers (`app/src-tauri/src/source/`) and the other TypeScript modules:
+  - Shared readers (NDPI, SVS, OpenSlide, plain images, pyramids, caches), every mutant: 58% before, 94% now (#26).
+  - Microscope formats (ND2, VSI, OIR, LIF, ZVI, BIF, CZI, SCN), **only a sample** (25 mutants a file, 200 of 4,272):
+    101 of 195 before, 156 now. A fresh sample would score lower. VSI is the weakest (15 of 25) (#24).
+  - TypeScript: 79% to 98% now, except annotation painting (56%: line widths and colours need picture
+    comparison) (#25).
 - [x] O8. `npm run test:logic` hung now and then. Very likely cause: `xmllint` was given its text through a pipe, and on
   macOS the end of that input sometimes never arrives (seen in 5 captured hangs; the first one wasn't captured). It
   reads a file now. `tests/run-logic.mjs` stops a run that gets stuck, names the test and fails (`TEST_LIMIT_S`).
+- [ ] O9. No mutation test yet: `keys`, `browser`, `settings`, `a11y`, `announce`, `focus`, `longpress`.
+
+Found by O7, not changed:
+
+- [ ] O10. CZI: without display settings, 12-bit images look very dark (only the high byte of 16 bits is shown).
+- [ ] O11. Web: when the browser refuses storage, annotations are kept in memory only, and only the console says so.
+- [ ] O12. Palette (indexed-colour) TIFFs don't open: the `tiff` crate refuses them.
+- [ ] O13. A greyscale TIFF that opened as a negative before #26 can keep its old thumbnail (and above 64 megapixels
+  its old cached picture) until the file changes or the cache is cleared.
+- [ ] O14. SCN: the `z` attribute is ignored, so the planes of a z-stack would be blended. No sample to confirm it.
+- [ ] O15. OIR: a missing pixel block shifts the rest of that plane, and a damaged file that claims a huge size can
+  write a very large cache file.
+- [ ] O16. CZI: with an even number of planes, the first one shown is labelled half a step off zero.
+- [ ] O17. A very large plain image that fails to open leaves its partial cache file until it is pruned (from reading
+  the code).
