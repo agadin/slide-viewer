@@ -60,7 +60,7 @@ fn read_at(f: &File, buf: &mut [u8], off: u64) -> Result<(), String> {
 
 fn read_vec(f: &File, off: u64, len: usize) -> Result<Vec<u8>, String> {
     // before allocating: a damaged length can ask for gigabytes, and a failed allocation ends the app
-    if off + len as u64 > f.metadata().map_err(|e| e.to_string())?.len() {
+    if off.saturating_add(len as u64) > f.metadata().map_err(|e| e.to_string())?.len() {
         return Err("unexpected end of file".into());
     }
     let mut v = vec![0u8; len];
@@ -783,6 +783,18 @@ mod tests {
         let j = assemble_jpeg(&h, 300, 700, &vec![vec![]; 10]);
         assert_eq!(j[2..6], [2, 188, 1, 44], "700 high, 300 wide, big-endian");
         assert_eq!(j[6..].chunks(2).map(|c| c[1]).collect::<Vec<_>>(), [0xD0, 0xD1, 0xD2, 0xD3, 0xD4, 0xD5, 0xD6, 0xD7, 0xD0, 0xD9]);
+    }
+
+    /// An offset near the top of the range must not wrap round and pass the length check.
+    #[test]
+    fn a_length_past_the_end_is_an_error() {
+        let p = std::env::temp_dir().join(format!("sv-ndpi-len-{}", std::process::id()));
+        std::fs::write(&p, [7u8; 10]).unwrap();
+        let f = File::open(&p).unwrap();
+        assert_eq!(read_vec(&f, 6, 4).unwrap(), [7; 4]);
+        assert!(read_vec(&f, 7, 4).is_err());
+        assert!(read_vec(&f, u64::MAX - 1, 4).is_err());
+        let _ = std::fs::remove_file(&p);
     }
 
     /// Files cut short, and every byte outside the pixels set to 0 and 255: an error or a picture, never a
