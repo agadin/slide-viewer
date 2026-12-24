@@ -15,7 +15,7 @@ import type { SlideInfo } from "../src/lib/types";
 
 // ---------------------------------------------------------------- the fake host
 
-interface Host {
+export interface Host {
   files: Map<string, string>;
   /** folders that can't be written to */
   readOnly: Set<string>;
@@ -41,11 +41,11 @@ interface Host {
 }
 
 const dirOf = (p: string) => p.slice(0, p.lastIndexOf("/"));
-const primaryOf = (slide: string) => `${slide}.ndpa`;
-const appDataOf = (slide: string) => `/appdata/${slide.replace(/\//g, "_")}.ndpa`;
+export const primaryOf = (slide: string) => `${slide}.ndpa`;
+export const appDataOf = (slide: string) => `/appdata/${slide.replace(/\//g, "_")}.ndpa`;
 
 /** run `fn` with the fake host, then put back every global, platform value and store slice it changed */
-async function withHost(fn: (h: Host) => Promise<void>, opts: { web?: boolean } = {}) {
+export async function withHost(fn: (h: Host) => Promise<void>, opts: { web?: boolean } = {}) {
   const h: Host = {
     files: new Map(), readOnly: new Set(), locked: new Set(), writes: [],
     beforePaths: () => {}, beforeRead: () => {}, beforeWrite: () => {}, beforeSetAside: () => {}, setAside: [],
@@ -56,7 +56,7 @@ async function withHost(fn: (h: Host) => Promise<void>, opts: { web?: boolean } 
     const path = a?.path as string;
     switch (cmd) {
       case "open_slide":
-        return { id: ++nextId, path, width: 1000, height: 1000, mppX: 0.25, mppY: 0.25, xOffsetNm: 0, yOffsetNm: 0, zPlanes: [], timePoints: [], levels: [], associated: [], calibrated: true, tileSize: 256, maxLevel: 10, format: "fake", vendor: null } as Partial<SlideInfo>;
+        return { id: ++nextId, path, width: 1000, height: 1000, mppX: 0.25, mppY: 0.25, xOffsetNm: 0, yOffsetNm: 0, zPlanes: [], timePoints: [], levels: [], associated: [], calibrated: true, tileSize: 256, maxLevel: 10, seriesIndex: (a.series as number) ?? 0, format: "fake", vendor: null } as Partial<SlideInfo>;
       case "annotation_paths": {
         const s = a.slidePath as string;
         await h.beforePaths(s);
@@ -138,13 +138,13 @@ async function withHost(fn: (h: Host) => Promise<void>, opts: { web?: boolean } 
 
 // ---------------------------------------------------------------- helpers
 
-const ann = () => useStore.getState().annotations;
+export const ann = () => useStore.getState().annotations;
 const toast = () => useStore.getState().ui.toast;
-const shown = () => ann().items.map((a) => a.title);
+export const shown = () => ann().items.map((a) => a.title);
 const pinOf = (title: string) => makeAnnotation("pin", [{ x: 100, y: 200 }], { color: "#00ff00", items: ann().items, title, lens: 10, z: 0 });
-const pin = (title: string) => addAnnotation(makeAnnotation("pin", [{ x: 100, y: 200 }], { color: "#00ff00", items: ann().items, doc: ann().doc as never, title }));
+export const pin = (title: string) => addAnnotation(makeAnnotation("pin", [{ x: 100, y: 200 }], { color: "#00ff00", items: ann().items, doc: ann().doc as never, title }));
 /** an .ndpa with these pins and this description */
-const ndpa = (titles: string[], description = "") =>
+export const ndpa = (titles: string[], description = "") =>
   serializeNdpa(emptyNdpa(), titles.map((t, i) => ({ ...pinOf(t), id: `n${i}`, ndpaId: i + 1 })), description);
 /** what a file holds: [titles, description] */
 const inXml = (xml: string | undefined) => {
@@ -152,7 +152,7 @@ const inXml = (xml: string | undefined) => {
   const r = loadNdpa(xml);
   return [r.items.map((a) => a.title), r.doc.description];
 };
-const inFile = (h: Host, path: string) => inXml(h.files.get(path));
+export const inFile = (h: Host, path: string) => inXml(h.files.get(path));
 
 /** choose a slide and read its annotations, as App + useAnnotationFile do */
 async function open(path: string) {
@@ -160,14 +160,14 @@ async function open(path: string) {
   await loadAnnotationFile(path);
 }
 /** something to wait for: `hit` resolves when `wait` is first called, which then blocks until `release` */
-function gate() {
+export function gate() {
   let release!: () => void, reached!: () => void;
   const until = new Promise<void>((r) => (release = r));
   const hit = new Promise<void>((r) => (reached = r));
   return { wait: () => (reached(), until), release, hit };
 }
 
-const A = "/s/A.ndpi", B = "/s/B.ndpi";
+export const A = "/s/A.ndpi", B = "/s/B.ndpi";
 const BROKEN = "<annotations><ndpviewstate></annotations>";
 
 // ---------------------------------------------------------------- A1, A2, A10: import and web export

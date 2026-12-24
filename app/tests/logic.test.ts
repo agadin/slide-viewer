@@ -28,6 +28,7 @@ import "./platform.test";
 import "./longpress.test";
 import "./web-platform.test";
 import "./retention.test";
+import "./react-wiring.test";
 // ==== end web-demo ====
 
 await run();
