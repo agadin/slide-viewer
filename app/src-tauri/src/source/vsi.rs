@@ -205,7 +205,7 @@ fn decode_val(t: u32, b: &[u8]) -> Option<Val> {
 }
 
 fn is_header(b: &[u8], p: usize) -> bool {
-    p + 24 <= b.len() && b[p + 2] == b'I' && b[p + 3] == b'S'
+    p <= b.len() && p + 24 <= b.len() && b[p + 2] == b'I' && b[p + 3] == b'S'
 }
 
 /// Read one header block (24-byte header + its fields) at `fp`, appending the fields to `out`.
@@ -218,7 +218,7 @@ fn read_block(b: &[u8], fp: usize, depth: usize, out: &mut Vec<Node>) -> Option<
     let count = (u32_at(b, fp + 16)? & 0x0fff_ffff) as usize;
     let mut pos = fp.checked_add(data_off)?;
     for _ in 0..count.min(1 << 20) {
-        if pos + 16 > b.len() {
+        if pos.checked_add(16).is_none_or(|e| e > b.len()) {
             break;
         }
         let ft = u32_at(b, pos)?;
@@ -400,7 +400,7 @@ fn unit_to_um(u: &str) -> Option<f64> {
     if tail != "m" && tail != "m^1" {
         return None;
     }
-    Some(10f64.powi(exp + 6))
+    Some(10f64.powi(exp.checked_add(6)?)).filter(|f| f.is_finite() && *f > 0.0)
 }
 
 fn collect_stacks(nodes: &[Node], out: &mut Vec<StackMeta>) {
@@ -517,6 +517,9 @@ pub fn parse_ets_header(sis: &[u8], ets: &[u8]) -> Result<EtsHeader, String> {
     let pyramid = g(ets, bg_at + 40 + 4)? != 0;
     if !(2..=16).contains(&ndims) || tile_w == 0 || tile_h == 0 || tile_w > 1 << 14 || tile_h > 1 << 14 || channels == 0 || channels > 64 {
         return Err(format!("unexpected ETS header (dims {ndims}, tile {tile_w}×{tile_h}, channels {channels})"));
+    }
+    if pyramid && ndims < 3 {
+        return Err("unexpected ETS header (a pyramid without a level coordinate)".into());
     }
     Ok(EtsHeader { ndims, index_offset, index_count, pixel_type, channels, compression, tile_w, tile_h, background, pyramid })
 }
@@ -781,13 +784,13 @@ impl Pyramid {
         let sis = read_vec(&file, 0, 64.min(flen as usize))?;
         let ets_off = u64_at(&sis, 16).ok_or("truncated SIS header")?;
         let ets_len = (u32_at(&sis, 24).unwrap_or(228) as u64).clamp(160, 4096);
-        if ets_off + ets_len > flen {
+        if ets_off.checked_add(ets_len).is_none_or(|e| e > flen) {
             return Err("truncated ETS header".into());
         }
         let ets = read_vec(&file, ets_off, ets_len as usize)?;
         let head = parse_ets_header(&sis, &ets)?;
         let idx_len = head.index_count as u64 * index_entry_bytes(head.ndims) as u64;
-        if head.index_offset + idx_len > flen || idx_len > 1 << 30 {
+        if head.index_offset.checked_add(idx_len).is_none_or(|e| e > flen) || idx_len > 1 << 30 {
             return Err("ETS tile index outside the file".into());
         }
         let entries = parse_tile_index(&read_vec(&file, head.index_offset, idx_len as usize)?, &head)?;
@@ -889,11 +892,8 @@ impl Pyramid {
             let mut keys: Vec<_> = self.tiles.keys().filter(|k| k.0 == top && k.3 == zmid && k.4 == c.pos).copied().collect();
             keys.sort();
             for k in keys.into_iter().take(64) {
-                let (off, len) = self.tiles[&k];
-                if let Ok(bytes) = read_vec(&self.file, off, len as usize) {
-                    if let Ok(s) = decode_tile_samples(&self.head, &bytes) {
-                        vals.extend_from_slice(&s.chans[0]);
-                    }
+                if let Ok(Some(s)) = self.read_tile(k) {
+                    vals.extend_from_slice(&s.chans[0]);
                 }
             }
             let max = match bytes_per_sample(self.head.pixel_type) {
@@ -1037,7 +1037,8 @@ fn vsi_ifd_image(b: &[u8], index: i32) -> Result<RgbImage, String> {
         if count as usize * size <= 4 {
             return (0..count as usize).map(|i| if ty == 3 { (v >> (16 * i)) & 0xffff } else { v }).collect();
         }
-        (0..count as usize)
+        // (a damaged count can't ask for more values than the file has bytes)
+        (0..(count as usize).min(b.len()))
             .filter_map(|i| if ty == 3 { u16_at(b, v as usize + 2 * i).map(|x| x as u32) } else { u32_at(b, v as usize + 4 * i) })
             .collect()
     };
@@ -1052,11 +1053,11 @@ fn vsi_ifd_image(b: &[u8], index: i32) -> Result<RgbImage, String> {
     }
     match comp {
         1 if bits == 8 && (spp == 3 || spp == 1) => {
-            if data.len() < (w * h * spp) as usize {
+            if (data.len() as u64) < (w as u64 * h as u64).saturating_mul(spp as u64) {
                 return Err("short TIFF image".into());
             }
             Ok(RgbImage::from_fn(w, h, |x, y| {
-                let p = ((y * w + x) * spp) as usize;
+                let p = (y as usize * w as usize + x as usize) * spp as usize;
                 if spp == 3 { image::Rgb([data[p], data[p + 1], data[p + 2]]) } else { image::Rgb([data[p]; 3]) }
             }))
         }
@@ -1215,7 +1216,7 @@ impl VsiSource {
                 None => vec![None; main.planes()],
             };
             let nominal = if offsets.iter().all(|o| o.is_some()) {
-                (0..offsets.len()).min_by(|a, b| offsets[*a].unwrap().abs().partial_cmp(&offsets[*b].unwrap().abs()).unwrap()).unwrap()
+                (0..offsets.len()).min_by(|a, b| offsets[*a].unwrap().abs().total_cmp(&offsets[*b].unwrap().abs())).unwrap()
             } else {
                 main.planes() / 2
             };
@@ -1267,7 +1268,7 @@ impl SlideSource for VsiSource {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     // ---- synthetic VSI tag tree
@@ -1642,6 +1643,77 @@ mod tests {
     fn data_folder_name() {
         assert_eq!(data_dir(Path::new("/a/OS-2.vsi")).unwrap(), PathBuf::from("/a/_OS-2_"));
         assert_eq!(data_dir(Path::new("/a/b c.VSI")).unwrap(), PathBuf::from("/a/_b c_"));
+    }
+
+    // ---- damaged files
+
+    #[test]
+    fn ets_with_a_pyramid_but_only_two_dimensions_is_an_error() {
+        // the level is the last coordinate, so x and y need two more
+        let f = ets_file(COMP_RAW, &[(vec![0, 0], raw_tile(1))], 2);
+        assert!(parse_ets_header(&f[..64], &f[64..]).is_err());
+        assert!(Pyramid::open(&tmp("two.ets", &f), None, 1 << 20, &[]).is_err());
+    }
+
+    #[test]
+    fn absurd_ets_offsets_are_errors() {
+        let good = ets_file(COMP_RAW, &[(vec![0, 0, 0], raw_tile(1))], 3);
+        for at in [16, 32] {
+            let mut f = good.clone();
+            f[at..at + 8].copy_from_slice(&u64::MAX.to_le_bytes());
+            assert!(Pyramid::open(&tmp("off.ets", &f), None, 1 << 20, &[]).is_err());
+        }
+    }
+
+    #[test]
+    fn absurd_tag_block_offset_ends_the_tree() {
+        let mut file = b"II*\0\0\0\0\0".to_vec();
+        file.extend(block(&[field(5, 2027, None, &0i32.to_le_bytes())]));
+        assert_eq!(parse_tag_tree(&file).len(), 1);
+        file[16..24].copy_from_slice(&(u64::MAX - 12).to_le_bytes());
+        assert!(parse_tag_tree(&file).is_empty());
+    }
+
+    #[test]
+    fn absurd_units_are_ignored() {
+        for u in ["10^2147483647m", "10^400m", "10^-400m^1"] {
+            assert_eq!(unit_to_um(u), None, "{u}");
+        }
+    }
+
+    /// A classic TIFF whose only directory is a raw 8-bit picture: (tag, type, count, value).
+    fn ifd_file(entries: &[(u16, u16, u32, u32)], data: &[u8]) -> Vec<u8> {
+        let mut f = b"II*\0".to_vec();
+        f.extend((8 + data.len() as u32).to_le_bytes());
+        f.extend(data);
+        f.extend((entries.len() as u16).to_le_bytes());
+        for (tag, ty, n, v) in entries {
+            f.extend(tag.to_le_bytes());
+            f.extend(ty.to_le_bytes());
+            f.extend(n.to_le_bytes());
+            f.extend(v.to_le_bytes());
+        }
+        f.extend(0u32.to_le_bytes());
+        f
+    }
+
+    #[test]
+    fn picture_inside_the_vsi() {
+        // 2 × 2, RGB, one strip at offset 8
+        let px = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
+        let rgb = |w: u32, h: u32| ifd_file(&[(256, 4, 1, w), (257, 4, 1, h), (258, 3, 1, 8), (259, 3, 1, 1), (273, 4, 1, 8), (277, 3, 1, 3), (279, 4, 1, 12)], &px);
+        let img = vsi_ifd_image(&rgb(2, 2), 0).unwrap();
+        assert_eq!((img.dimensions(), img.into_raw()), ((2, 2), px.to_vec()));
+        assert!(vsi_ifd_image(&rgb(2, 2), 1).is_err(), "no second directory");
+        // more pixels than the strip holds, also when width × height doesn't fit in 32 bits
+        assert!(vsi_ifd_image(&rgb(2, 3), 0).is_err());
+        assert!(vsi_ifd_image(&rgb(65536, 65536), 0).is_err());
+        // grey
+        let grey = ifd_file(&[(256, 4, 1, 2), (257, 4, 1, 2), (258, 3, 1, 8), (259, 3, 1, 1), (273, 4, 1, 8), (279, 4, 1, 4)], &px);
+        assert_eq!(vsi_ifd_image(&grey, 0).unwrap().into_raw(), vec![1, 1, 1, 2, 2, 2, 3, 3, 3, 4, 4, 4]);
+        // a strip outside the file
+        let out = ifd_file(&[(256, 4, 1, 2), (257, 4, 1, 2), (273, 4, 1, 9999), (279, 4, 1, 4)], &px);
+        assert!(vsi_ifd_image(&out, 0).is_err());
     }
 
     /// The OpenSlide test slides OS-1…OS-3 (brightfield, VS120, JPEG 2000), when present.
