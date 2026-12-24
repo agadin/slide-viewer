@@ -2165,6 +2165,289 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[test]
+    fn sample_types() {
+        // (bits, pixel type) → one row of two components: byte order, sign and floats
+        let attrs = |bits: u32, pixel_type: i64| Attrs { width: 1, height: 1, row_bytes: 0, comps: 2, bits_in_memory: bits, bits_significant: bits, seq_count: 1, compression: 2, pixel_type };
+        let one = |bits, ty, b: &[u8]| {
+            let v = decode_rows(b, &attrs(bits, ty), 1, b.len()).unwrap();
+            (v[0][0], v[1][0])
+        };
+        assert_eq!(one(8, 1, &[200, 7]), (200.0, 7.0));
+        assert_eq!(one(16, 1, &[0x34, 0x12, 0xFF, 0xFF]), (4660.0, 65535.0));
+        assert_eq!(one(16, 3, &[0x34, 0x12, 0xFE, 0xFF]), (4660.0, -2.0));
+        assert_eq!(one(32, 1, &[0, 0, 1, 0, 0, 0, 0, 0x80]), (65536.0, 2147483648.0));
+        assert_eq!(one(32, 3, &[0, 0, 1, 0, 0xFF, 0xFF, 0xFF, 0xFF]), (65536.0, -1.0));
+        assert_eq!(one(32, 2, &[1.5f32.to_le_bytes(), (-0.25f32).to_le_bytes()].concat()), (1.5, -0.25));
+        // the last row needs no padding, and not one byte less
+        let a = Attrs { width: 2, height: 2, comps: 1, ..attrs(8, 1) };
+        assert_eq!(decode_rows(&[1, 2, 0, 3, 4], &a, 2, 3).unwrap(), vec![vec![1.0, 2.0, 3.0, 4.0]]);
+        assert!(decode_rows(&[1, 2, 0, 3], &a, 2, 3).is_err());
+        assert!(decode_rows(&[], &a, 0, 3).is_err());
+    }
+
+    #[test]
+    fn attribute_limits() {
+        let at = |w: i64, h: i64, comps: i64, bits: i64, ty: i64| {
+            let v = [("uiWidth", w), ("uiHeight", h), ("uiComp", comps), ("uiBpcInMemory", bits), ("ePixelType", ty)];
+            attrs_from(&Var::Level(v.iter().map(|(k, v)| (k.to_string(), Var::Int(*v))).collect()))
+        };
+        let max = 1 << 20;
+        assert_eq!(at(max, 1, 64, 8, 1).unwrap().tight_row(), 64 << 20);
+        assert!(at(1, max, 1, 16, 1).is_ok() && at(8, 8, 1, 32, 2).is_ok() && at(8, 8, 1, 32, 1).is_ok());
+        for bad in [at(max + 1, 1, 1, 8, 1), at(1, max + 1, 1, 8, 1), at(0, 1, 1, 8, 1), at(1, 0, 1, 8, 1), at(8, 8, 0, 8, 1), at(8, 8, 65, 8, 1), at(8, 8, 1, 24, 1), at(8, 8, 1, 32, 3), at(-4, 8, 1, 8, 1)] {
+            assert!(bad.is_err(), "{bad:?}");
+        }
+        assert!(attrs_from(&Var::Level(vec![("uiWidth".into(), Var::Int(5))])).is_err(), "no height");
+    }
+
+    #[test]
+    fn lv_integer_types_and_items_after_strings() {
+        let mut b = Vec::new();
+        for (t, name) in [(4u8, "a"), (5, "b"), (7, "c")] {
+            b.extend(lv_head(t, name));
+            b.extend((1u64 << 40).to_le_bytes());
+        }
+        b.extend(lv_str("s", ""));
+        b.extend(lv_bool("off", false));
+        b.extend(lv_bytes("blob", &vec![1; (1 << 20) + 1]));
+        b.extend(lv_i32("last", -7));
+        let v = parse_lv(&b);
+        assert_eq!(v.children().len(), 7);
+        for k in ["a", "b", "c"] {
+            assert_eq!(v.get(k), Some(&Var::Int(1 << 40)), "{k}");
+        }
+        assert_eq!((v.get("s").and_then(Var::text), v.get("off")), (Some(""), Some(&Var::Bool(false))));
+        assert_eq!(v.get("blob"), Some(&Var::Bytes(vec![])), "big blobs are skipped");
+        assert_eq!(v.get("last"), Some(&Var::Int(-7)));
+    }
+
+    #[test]
+    fn xml_text_and_closing_tags() {
+        assert_eq!(xml_unescape("a &lt;b&gt; &quot;c&quot; &apos;d&apos; &amp; &#65;&#x42; &nope; &"), "a <b> \"c\" 'd' & AB &nope; &");
+        // a missing closing tag inside an element doesn't swallow what follows the element
+        let v = parse_xml(b"<r><a><x value='1'></a><!-- <y value='9'/> --><b value='2.5'/></r>");
+        let r = v.get("r").unwrap();
+        assert_eq!((r.get("a").unwrap().num_at("x"), r.get("b"), v.find("y")), (Some(1.0), Some(&Var::Float(2.5)), None));
+        // names that would be numbers stay text when the type says so; bool in both spellings
+        assert_eq!(xml_leaf("CLxStringW", "42"), Var::Str("42".into()));
+        assert_eq!((xml_leaf("bool", "1"), xml_leaf("bool", "false")), (Var::Bool(true), Var::Bool(false)));
+    }
+
+    /// `synthetic_chunks` with one chunk replaced (or removed with None).
+    fn with_chunk(mut c: Vec<(String, Vec<u8>)>, name: &str, data: Option<Vec<u8>>) -> Vec<(String, Vec<u8>)> {
+        c.retain(|x| x.0 != name);
+        c.extend(data.map(|d| (name.to_string(), d)));
+        c
+    }
+
+    fn open_chunks(tag: &str, c: &[(String, Vec<u8>)]) -> (PathBuf, Result<Nd2Source, String>) {
+        let (dir, p) = write_temp(tag, &nd2_file(c));
+        let s = Nd2Source::open(&p);
+        (dir, s)
+    }
+
+    #[test]
+    fn calibration() {
+        let cal = |um: f64, aspect: f64| lv_level("SLxCalibration", &[lv_f64("dCalibration", um), lv_f64("dAspect", aspect)]);
+        let mpp = |c: Option<Vec<u8>>| {
+            let (dir, s) = open_chunks("cal", &with_chunk(synthetic_chunks(2), "ImageCalibrationLV|0!", c));
+            let i = s.unwrap().info().clone();
+            let _ = std::fs::remove_dir_all(&dir);
+            (i.calibrated, i.mpp_x, i.mpp_y)
+        };
+        // µm per pixel; the aspect ratio stretches y
+        assert_eq!(mpp(Some(cal(0.5, 1.5))), (true, 0.5, 0.75));
+        assert_eq!(mpp(Some(cal(0.5, 0.0))), (true, 0.5, 0.5), "no usable aspect");
+        for bad in [0.0, -0.5, f64::NAN, 0.001, 50.1, 1e9] {
+            assert!(!mpp(Some(cal(bad, 1.0))).0, "{bad} µm per pixel is not a calibration");
+        }
+        assert_eq!(mpp(Some(cal(50.0, 1.0))), (true, 50.0, 50.0));
+        assert!(!mpp(None).0);
+    }
+
+    #[test]
+    fn planes_go_bottom_to_top_whatever_the_order_on_disk() {
+        // the stack was taken from the top down: frame 0 of each time point is the highest
+        let zs: Vec<u8> = (0..6).flat_map(|i| (12.0 - (i % 3) as f64 * 0.75).to_le_bytes()).collect();
+        let (dir, s) = open_chunks("down", &with_chunk(synthetic_chunks(2), "CustomData|Z!", Some(zs)));
+        let s = s.unwrap();
+        // plane brightness by frame: 4000, 2000, 1333 (frames 0, 1, 2)
+        let got: Vec<(Option<f64>, u8)> = s.info().z_planes.iter().map(|z| (z.offset_nm, s.tile(dz_max_level(40, 30), 0, 0, z.index).unwrap().get_pixel(2, 2).0[2])).collect();
+        assert_eq!(got.iter().map(|g| g.0).collect::<Vec<_>>(), vec![Some(-750.0), Some(0.0), Some(750.0)]);
+        assert!(got[0].1 < got[2].1, "the lowest plane is the last, dimmest frame: {got:?}");
+        assert_eq!(s.z_frames, vec![2, 1, 0]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn colour_camera_images_are_blue_green_red() {
+        // 3 × 2 pixels, 8 bits, three components; rows padded to 12 bytes; with and without zlib
+        use std::io::Write;
+        for compression in [2, 0] {
+            let px = |x: u8, y: u8| [10 + x, 100 + y, 200 + x + y];
+            let mut data = Vec::new();
+            for y in 0..2 {
+                (0..3).for_each(|x| data.extend(px(x, y)));
+                data.extend([9; 3]);
+            }
+            let body = if compression == 0 {
+                let mut e = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
+                e.write_all(&data).unwrap();
+                e.finish().unwrap()
+            } else {
+                data
+            };
+            let frame = [0f64.to_le_bytes().to_vec(), body].concat();
+            let (dir, s) = open_chunks("rgb", &[("ImageAttributesLV!".into(), attributes(3, 2, 12, 3, 8, 1, compression)), ("ImageDataSeq|0!".into(), frame)]);
+            let s = s.unwrap();
+            assert_eq!(s.channel_summary()[0].0, "RGB");
+            let t = s.tile(dz_max_level(3, 2), 0, 0, 0).unwrap();
+            for (x, y) in [(0, 0), (2, 0), (0, 1), (2, 1)] {
+                let [b, g, r] = px(x, y);
+                assert_eq!(t.get_pixel(x as u32, y as u32).0, [r, g, b], "({x}, {y})");
+            }
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn one_8_bit_channel_is_shown_as_it_is() {
+        let frame = [0f64.to_le_bytes().to_vec(), (0..64).map(|i| i * 3).collect()].concat();
+        let (dir, s) = open_chunks("grey", &[("ImageAttributesLV!".into(), attributes(8, 8, 8, 1, 8, 1, 2)), ("ImageDataSeq|0!".into(), frame)]);
+        let t = s.unwrap().tile(3, 0, 0, 0).unwrap();
+        assert_eq!((t.get_pixel(1, 0).0, t.get_pixel(7, 7).0), ([3; 3], [189; 3]));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn transmitted_light_by_modality() {
+        let v = |mask: u32| parse_lv(&metadata_seq(vec![lv_level("a0", &[lv_u32("uiCompCount", 1), lv_u32("uiModalityMask", mask), lv_str("sDescription", "Mono")])]));
+        assert!(channels_from(&v(0b10))[0].transmitted, "bit 1: brightfield");
+        assert!(!channels_from(&v(0b101))[0].transmitted);
+        // an emission band: the mean of its wavelengths, ignoring empty points
+        let pts = lv_level("pPoint", &[lv_f64("dWavelength", 500.0), lv_f64("dWavelength", 0.0), lv_f64("dWavelength", 550.0)]);
+        assert_eq!(spectrum_nm(&parse_lv(&pts)), Some(525.0));
+    }
+
+    #[test]
+    fn a_frame_cut_short_only_loses_that_plane() {
+        for compression in [2, 0] {
+            let mut c = synthetic_chunks(compression);
+            let k = c.iter().position(|x| x.0 == "ImageDataSeq|2!").unwrap();
+            let n = c[k].1.len();
+            c[k].1.truncate(n / 2);
+            let (dir, s) = open_chunks("short", &c);
+            let s = s.unwrap();
+            let max = dz_max_level(40, 30);
+            assert!(s.tile(max, 0, 0, 0).is_ok(), "the middle plane");
+            assert!(s.tile(max, 0, 0, 2).is_err(), "the top plane is an error, not a black picture");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+        // no frame 0: nothing to show
+        let (dir, s) = open_chunks("noframe", &with_chunk(synthetic_chunks(2), "ImageDataSeq|0!", None));
+        assert!(s.err().unwrap().contains("no image data"));
+        let _ = std::fs::remove_dir_all(&dir);
+        // lossy frames are refused
+        let (dir, s) = open_chunks("lossy", &with_chunk(synthetic_chunks(2), "ImageAttributesLV!", Some(attributes(40, 30, 164, 2, 16, 6, 1))));
+        assert!(s.err().unwrap().contains("unsupported"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn jp2_box(typ: &[u8; 4], data: &[u8]) -> Vec<u8> {
+        [&(data.len() as u32 + 8).to_be_bytes()[..], typ, data].concat()
+    }
+
+    /// The older format: a JP2 file with one codestream per frame and channel, and XML boxes.
+    fn legacy_file(streams: usize) -> Vec<u8> {
+        let mut b = JP2_SIGNATURE.to_vec();
+        for _ in 0..streams {
+            b.extend(jp2_box(b"jp2c", &super::super::vsi::tests::flat_j2k(12, 9, 1, 12)));
+        }
+        let head = "<?xml version=\"1.0\"?><!--Laboratory Imaging generated xml-->\r\n";
+        b.extend(jp2_box(b"xml ", format!("{head}<CalibrationSeq _SEQUENCE_INDEX=\"0\"><v><dCalibration runtype=\"double\" value=\"0.65\"/></v></CalibrationSeq>").as_bytes()));
+        b.extend(jp2_box(b"xml ", format!("{head}<Metadata><v><LoopNo00><eType value=\"1\"/><uLoopPars><uiCount value=\"2\"/></uLoopPars></LoopNo00><LoopNo01><eType value=\"4\"/><uLoopPars><uiCount value=\"3\"/></uLoopPars></LoopNo01></v></Metadata>").as_bytes()));
+        // frame metadata, not in order: Z 30 µm apart in time, 2 µm apart in depth
+        for i in [5, 0, 3, 1, 4, 2] {
+            let plane = |n: &str| format!("<{n}><uiCompCount value=\"1\"/><sDescription runtype=\"CLxStringW\" value=\"{n}\"/></{n}>");
+            let x = format!(
+                "{head}<MetadataSeq _SEQUENCE_INDEX=\"{i}\"><v><dTimeMSec value=\"{}\"/><dZPos value=\"{}\"/><sPicturePlanes><sPlane>{}{}</sPlane></sPicturePlanes></v></MetadataSeq>",
+                (i / 3) * 90_000,
+                100 + (i % 3) * 2,
+                plane("DAPI"),
+                plane("FITC")
+            );
+            b.extend(jp2_box(b"xml ", x.as_bytes()));
+        }
+        b
+    }
+
+    #[test]
+    fn legacy_file_opens() {
+        let (dir, p) = write_temp("legacy", &legacy_file(12));
+        let s = Nd2Source::open(&p).unwrap();
+        let i = s.info();
+        assert_eq!((i.width, i.height, i.mpp_x, i.calibrated), (12, 9, 0.65, true));
+        assert_eq!(s.channel_summary().iter().map(|c| c.0.as_str()).collect::<Vec<_>>(), vec!["DAPI", "FITC"]);
+        assert_eq!(i.z_planes.iter().map(|z| z.offset_nm).collect::<Vec<_>>(), vec![Some(-2000.0), Some(0.0), Some(2000.0)]);
+        assert_eq!(i.time_points.iter().map(|t| t.seconds).collect::<Vec<_>>(), vec![Some(0.0), Some(90.0)]);
+        assert_eq!(s.tile(4, 0, 0, 0).unwrap().dimensions(), (12, 9));
+        let Frames::Legacy { per_frame, .. } = &s.frames else { panic!() };
+        assert_eq!(*per_frame, 2);
+        // 12-bit samples: 2048 in both channels of the last frame
+        let (_, _, ch) = s.legacy_frame(5).unwrap();
+        assert_eq!(ch, vec![vec![2048.0; 108]; 2]);
+        assert!(s.legacy_frame(6).is_err());
+        // cut off in the second time point: only the whole one is offered
+        std::fs::write(&p, legacy_file(9)).unwrap();
+        let s = Nd2Source::open(&p).unwrap();
+        assert_eq!((s.info().time_points.len(), s.info().z_planes.len()), (0, 3));
+        std::fs::write(&p, legacy_file(1)).unwrap();
+        assert!(Nd2Source::open(&p).err().unwrap().contains("incomplete"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn disk_cache() {
+        crate::source::oir::tests::check_disk_cache("nd2", cache_key, prune);
+        // a file's planes: the newest KEEP_PLANES, counting the one about to be made
+        let d = std::env::temp_dir().join(format!("sv-nd2-planes-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        for k in 0..KEEP_PLANES + 2 {
+            std::fs::create_dir_all(d.join(format!("p{k}"))).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        prune_planes(&d, "p0");
+        let left: Vec<bool> = (0..KEEP_PLANES + 2).map(|k| d.join(format!("p{k}")).exists()).collect();
+        assert_eq!(left.iter().filter(|x| **x).count(), KEEP_PLANES);
+        assert!(left[0] && !left[1] && !left[2] && left[3], "{left:?}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn plane_positions_of_a_time_series() {
+        // two time points outside three planes, or inside them
+        let z = |stride: usize, step: Option<f64>, inverted: bool| ZLayout { count: 3, stride, step_um: step, inverted };
+        let some = |v: [f64; 3]| v.map(Some).to_vec();
+        assert_eq!(plane_z(&z(1, Some(9.0), false), &[1.0, 2.0, 4.0, 5.0, 6.0, 7.0]), some([1.0, 2.0, 4.0]), "the file's positions beat the step");
+        assert_eq!(plane_z(&z(2, None, false), &[1.0, 5.0, 2.0, 6.0, 4.0, 7.0]), some([1.0, 2.0, 4.0]));
+        // positions missing, or all the same: the step
+        assert_eq!(plane_z(&z(2, Some(0.5), false), &[1.0, 5.0, 2.0]), some([0.0, 0.5, 1.0]));
+        assert_eq!(plane_z(&z(1, Some(0.5), true), &[3.0; 3]), some([0.0, -0.5, -1.0]));
+        assert_eq!(plane_z(&z(1, None, false), &[]), vec![None; 3]);
+    }
+
+    #[test]
+    fn background_level_is_the_dark_peak() {
+        // over 1000..2000: most values near 1100, some bright
+        let v: Vec<f32> = [vec![1100.0; 90], vec![1000.0], vec![2000.0], vec![1800.0; 20]].concat();
+        let b = background_level(&v, 1000.0, 2000.0).unwrap();
+        assert!((b - 1100.0).abs() < 4.0, "{b}");
+        let v: Vec<f32> = [vec![1100.0; 20], vec![1800.0; 90]].concat();
+        assert_eq!(background_level(&v, 1000.0, 2000.0), None, "transmitted light");
+        assert_eq!((background_level(&[], 0.0, 1.0), background_level(&[1.0], 1.0, 1.0)), (None, None));
+    }
+
     // ------------------------------------------------ damaged files
 
     fn lv_u64(name: &str, v: u64) -> Vec<u8> {

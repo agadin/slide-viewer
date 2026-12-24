@@ -1645,6 +1645,227 @@ pub(crate) mod tests {
         assert_eq!(data_dir(Path::new("/a/b c.VSI")).unwrap(), PathBuf::from("/a/_b c_"));
     }
 
+    /// The smallest JPEG 2000 codestream: every packet is empty, so every sample is the middle
+    /// value, 2^(bits − 1).
+    pub(crate) fn flat_j2k(w: u32, h: u32, comps: u16, bits: u8) -> Vec<u8> {
+        let mut b = vec![0xFF, 0x4F, 0xFF, 0x51];
+        b.extend((38 + 3 * comps).to_be_bytes());
+        b.extend(0u16.to_be_bytes());
+        for v in [w, h, 0, 0, w, h, 0, 0] {
+            b.extend(v.to_be_bytes());
+        }
+        b.extend(comps.to_be_bytes());
+        for _ in 0..comps {
+            b.extend([bits - 1, 1, 1]);
+        }
+        // COD: one layer, no decomposition, 64 × 64 code blocks, reversible; QCD: no quantisation
+        b.extend([0xFF, 0x52, 0, 12, 0, 0, 0, 1, 0, 0, 4, 4, 0, 1]);
+        b.extend([0xFF, 0x5C, 0, 4, 0x40, bits << 3]);
+        // one tile part: SOT (12 bytes), SOD (2), an empty packet per component
+        b.extend([0xFF, 0x90, 0, 10, 0, 0]);
+        b.extend((14 + comps as u32).to_be_bytes());
+        b.extend([0, 1, 0xFF, 0x93]);
+        b.extend(vec![0; comps as usize]);
+        b.extend([0xFF, 0xD9]);
+        b
+    }
+
+    #[test]
+    fn jpeg2000_bit_depths() {
+        for (bits, mid, max) in [(8, 128.0, 255.0), (12, 2048.0, 4095.0), (16, 32768.0, 65535.0)] {
+            let s = decode_j2k_samples(&flat_j2k(5, 3, 1, bits)).unwrap();
+            assert_eq!((s.w, s.h, s.chans.len(), s.max), (5, 3, 1, max));
+            assert_eq!(s.chans[0], vec![mid; 15], "{bits}-bit");
+            // shown as half brightness, whatever the depth
+            assert_eq!(s.to_rgb().unwrap().get_pixel(4, 2).0, [128; 3]);
+        }
+        assert_eq!(decode_j2k_samples(&flat_j2k(4, 4, 3, 8)).unwrap().chans.len(), 3, "colour");
+        assert_eq!(decode_j2k_samples(&flat_j2k(4, 4, 2, 8)).unwrap().chans.len(), 1, "two components: the first, as grey");
+    }
+
+    #[test]
+    fn field_types() {
+        let v = |t: u32, b: &[u8]| decode_val(t, b);
+        assert_eq!(v(ty::CHAR, &[0xFE]), Some(Val::Int(-2)));
+        assert_eq!(v(ty::UCHAR, &[0xFE]), Some(Val::Int(254)));
+        assert_eq!(v(ty::BOOLEAN, &[1]), Some(Val::Int(1)));
+        assert_eq!(v(ty::SHORT, &[0xFE, 0xFF]), Some(Val::Int(-2)));
+        assert_eq!(v(ty::USHORT, &[0xFE, 0xFF]), Some(Val::Int(65534)));
+        assert_eq!(v(ty::INT, &(-70000i32).to_le_bytes()), Some(Val::Int(-70000)));
+        assert_eq!(v(ty::UINT, &4_000_000_000u32.to_le_bytes()), Some(Val::Int(4_000_000_000)));
+        assert_eq!(v(ty::INT64, &(-5i64).to_le_bytes()), Some(Val::Int(-5)));
+        assert_eq!(v(ty::FLOAT, &1.5f32.to_le_bytes()), Some(Val::Float(1.5)));
+        assert_eq!(v(ty::DOUBLE, &0.325f64.to_le_bytes()), Some(Val::Float(0.325)));
+        assert_eq!(v(ty::UNICODE_TCHAR, &utf16("Übersicht\0")), Some(Val::Str("Übersicht".into())));
+        assert_eq!(v(ty::TCHAR, b"px"), Some(Val::Str("px".into())), "one byte per character");
+        assert_eq!(v(ty::TCHAR, &utf16("10^-6m")), Some(Val::Str("10^-6m".into())), "UTF-16 under the same type");
+        assert_eq!(v(259, &ints(&[1, -2, 3, 4])), Some(Val::Ints(vec![1, -2, 3, 4])));
+        assert_eq!(v(260, &doubles(&[0.5, 2.0])), Some(Val::Floats(vec![0.5, 2.0])));
+        assert_eq!(v(ty::DOUBLE, &[0; 7]), None, "cut short");
+        assert_eq!(v(9999, &[0; 8]), None);
+    }
+
+    #[test]
+    fn ets_header_limits_and_index_without_a_pyramid() {
+        let mut f = ets_file(COMP_RAW, &[(vec![0, 0, 3], raw_tile(1)), (vec![-1, 0, 3], raw_tile(2)), (vec![2, 1, 3], raw_tile(3))], 3);
+        f[64 + 152] = 0; // no pyramid: the third coordinate isn't a level
+        let h = parse_ets_header(&f[..64], &f[64..]).unwrap();
+        assert!(!h.pyramid);
+        let idx = parse_tile_index(&f[h.index_offset as usize..], &h).unwrap();
+        assert_eq!(idx.iter().map(|e| (e.coords.clone(), e.level)).collect::<Vec<_>>(), vec![(vec![0, 0, 3], 0), (vec![2, 1, 3], 0)], "a negative coordinate is skipped");
+        // tile sizes and channel counts outside the limits (offsets in the ETS header)
+        for (at, v) in [(28, 0u32), (28, 16385), (32, 0), (32, 16385), (12, 0), (12, 65)] {
+            let mut g = f.clone();
+            g[64 + at..68 + at].copy_from_slice(&v.to_le_bytes());
+            assert!(parse_ets_header(&g[..64], &g[64..]).is_err(), "{at}: {v}");
+        }
+        for (at, v) in [(28, 16384u32), (32, 16384), (12, 64)] {
+            let mut g = f.clone();
+            g[64 + at..68 + at].copy_from_slice(&v.to_le_bytes());
+            assert!(parse_ets_header(&g[..64], &g[64..]).is_ok(), "{at}: {v}");
+        }
+        // 16-bit background colour: the high byte of each sample
+        let mut g = ets_file_px(COMP_RAW, &[(vec![0, 0, 0], raw_tile(1))], 3, 4, 3);
+        g[64 + 108..64 + 114].copy_from_slice(&[1, 10, 2, 20, 3, 30]);
+        assert_eq!(parse_ets_header(&g[..64], &g[64..]).unwrap().background, [10, 20, 30]);
+    }
+
+    #[test]
+    fn raw_samples() {
+        let head = |pixel_type, channels| EtsHeader { ndims: 3, index_offset: 0, index_count: 0, pixel_type, channels, compression: COMP_RAW, tile_w: 2, tile_h: 1, background: [0; 3], pyramid: false };
+        // 8-bit RGB, pixel by pixel
+        assert_eq!(decode_tile(&head(2, 3), &[1, 2, 3, 4, 5, 6]).unwrap().into_raw(), vec![1, 2, 3, 4, 5, 6]);
+        // 16-bit, low byte first, two samples per pixel
+        let s = decode_tile_samples(&head(4, 2), &[0x34, 0x12, 0xFF, 0, 0x78, 0x56, 1, 0]).unwrap();
+        assert_eq!((s.chans, s.max), (vec![vec![0x1234 as f32, 0x5678 as f32], vec![255.0, 1.0]], 65535.0));
+        // signed: below zero is black
+        let s = decode_tile_samples(&head(3, 1), &[0xFF, 0xFF, 0xFF, 0x7F]).unwrap();
+        assert_eq!((s.chans, s.max), (vec![vec![0.0, 32767.0]], 32767.0));
+        assert!(decode_tile_samples(&head(4, 1), &[0; 3]).is_err(), "one byte short");
+        assert!(decode_tile_samples(&head(9, 1), &[0; 8]).unwrap_err().starts_with("unsupported"));
+        // a 16-bit PNG keeps its levels
+        let img = image::ImageBuffer::<image::Luma<u16>, _>::from_raw(2, 1, vec![300u16, 40000]).unwrap();
+        let mut png = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut png, image::ImageFormat::Png).unwrap();
+        let s = decode_tile_samples(&EtsHeader { compression: COMP_PNG, ..head(4, 1) }, png.get_ref()).unwrap();
+        assert_eq!((s.chans, s.max), (vec![vec![300.0, 40000.0]], 65535.0));
+    }
+
+    #[test]
+    fn wavelength_colours() {
+        for (nm, want) in [
+            (380.0, [0.5, 0.0, 1.0]),
+            (410.0, [0.25, 0.0, 1.0]),
+            (440.0, [0.0, 0.0, 1.0]),
+            (465.0, [0.0, 0.5, 1.0]),
+            (490.0, [0.0, 1.0, 1.0]),
+            (500.0, [0.0, 1.0, 0.5]),
+            (510.0, [0.0, 1.0, 0.0]),
+            (545.0, [0.5, 1.0, 0.0]),
+            (580.0, [1.0, 1.0, 0.0]),
+            (612.5, [1.0, 0.5, 0.0]),
+            (645.0, [1.0, 0.0, 0.0]),
+            (780.0, [1.0, 0.0, 0.0]),
+        ] {
+            let got = wavelength_rgb(nm);
+            assert!(got.iter().zip(want).all(|(a, b): (&f32, f32)| (a - b).abs() < 1e-6), "{nm} nm: {got:?}, not {want:?}");
+        }
+    }
+
+    // ---- a whole slide folder
+
+    /// Write `<tag>/s.vsi` with its tag tree, and each stack's ETS file next to it.
+    fn slide(tag: &str, stacks: Vec<Vec<u8>>, ets: &[(i32, Vec<u8>)]) -> String {
+        let d = std::env::temp_dir().join(format!("sv-vsi-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        for (id, bytes) in ets {
+            let s = d.join("_s_").join(format!("stack{id}"));
+            std::fs::create_dir_all(&s).unwrap();
+            std::fs::write(s.join("frame_t.ets"), bytes).unwrap();
+        }
+        let mut f = b"II*\0\0\0\0\0".to_vec();
+        f.extend(block(&[volume(0, tag::COLLECTION_VOLUME, Some(0), &[block(&stacks)], true)]));
+        let p = d.join("s.vsi");
+        std::fs::write(&p, f).unwrap();
+        p.to_string_lossy().into_owned()
+    }
+
+    #[test]
+    fn brightfield_slide_opens() {
+        // the scan: 3 × 2 tiles of 4 px, 11 × 7 px per the metadata, and a half-size level; the
+        // overview has more pixels but is not the main image
+        let v = |x: i32, y: i32| (10 + 40 * x + 100 * y) as u8;
+        let mut tiles: Vec<(Vec<i32>, Vec<u8>)> = Vec::new();
+        for y in 0..2 {
+            for x in 0..3 {
+                tiles.push((vec![x, y, 0], raw_tile(v(x, y))));
+            }
+        }
+        for x in 0..2 {
+            tiles.push((vec![x, 0, 1], raw_tile(200 + x as u8)));
+        }
+        let over: Vec<(Vec<i32>, Vec<u8>)> = (0..16).map(|k| (vec![k % 4, k / 4, 0], raw_tile(77))).collect();
+        let p = slide("bf", vec![stack(1, "Overview", 1, 3.5, 16, 16), stack(10001, "20x", 0, 0.346, 11, 7)], &[(1, ets_file(COMP_RAW, &over, 3)), (10001, ets_file(COMP_RAW, &tiles, 3))]);
+        let s = VsiSource::open(&p).unwrap();
+        let i = s.info();
+        assert_eq!((i.width, i.height, i.calibrated, i.mpp_x, i.mpp_y), (11, 7, true, 0.346, 0.346));
+        assert_eq!(i.levels.iter().map(|l| (l.width, l.height, l.downsample)).collect::<Vec<_>>(), vec![(11, 7, 1.0), (5, 3, 2.0)]);
+        assert_eq!((i.associated.clone(), i.z_planes.len()), (vec!["overview".to_string()], 1));
+        // full resolution: every tile in its place
+        let max = dz_max_level(11, 7);
+        let t = s.tile(max, 0, 0, 0).unwrap();
+        assert_eq!(t.dimensions(), (11, 7));
+        for (x, y) in [(0, 0), (3, 3), (4, 0), (7, 3), (8, 0), (10, 3), (0, 4), (4, 6), (10, 6)] {
+            assert_eq!(t.get_pixel(x, y).0, [v(x as i32 / 4, y as i32 / 4); 3], "({x}, {y})");
+        }
+        // half resolution comes from the slide's own level
+        let t = s.tile(max - 1, 0, 0, 0).unwrap();
+        assert_eq!(t.dimensions(), (6, 4));
+        assert_eq!((t.get_pixel(0, 0).0, t.get_pixel(4, 0).0), ([200; 3], [201; 3]));
+        // a region across the corner of four tiles
+        let r = s.region(3, 3, 2, 2, 2, 2, 0).unwrap();
+        assert_eq!(r.into_raw(), [v(0, 0), v(1, 0), v(0, 1), v(1, 1)].iter().flat_map(|c| [*c; 3]).collect::<Vec<_>>());
+        assert_eq!(s.associated("overview").unwrap().get_pixel(9, 9).0, [77; 3]);
+        assert!(s.associated("label").is_err());
+        let _ = std::fs::remove_dir_all(Path::new(&p).parent().unwrap());
+    }
+
+    #[test]
+    fn z_stack_opens_at_the_plane_in_focus() {
+        // planes at −2, −1, 0, 1 µm (start and step from the metadata), each its own grey
+        let dim = dimension(0, &[vec![field(5, tag::DIM_MEANING, None, &1i32.to_le_bytes()), unit_field(tag::Z_START, "10^-6m^1", -2.0), unit_field(tag::Z_INCREMENT, "10^-6m^1", 1.0)]]);
+        let props = block(&[field(8192, tag::STACK_NAME, None, &utf16("20x_Z")), field(5, tag::STACK_TYPE, None, &64i32.to_le_bytes())]);
+        let st = volume(0, tag::MULTIDIM_IMAGE_VOLUME, Some(10001), &[block(&[volume(1, tag::MULTIDIM_STACK_PROPERTIES, None, &[props], false), dim, dimension(1, &[vec![]])])], true);
+        // the file's tiles are not in plane order
+        let tiles: Vec<(Vec<i32>, Vec<u8>)> = [2, 0, 3, 1].iter().map(|z| (vec![0, 0, *z, 0], raw_tile(50 + 10 * *z as u8))).collect();
+        let p = slide("z", vec![st], &[(10001, ets_file(COMP_RAW, &tiles, 4))]);
+        let s = VsiSource::open(&p).unwrap();
+        let got: Vec<(Option<f64>, u8)> = s.info().z_planes.iter().map(|z| (z.offset_nm, s.tile(2, 0, 0, z.index).unwrap().get_pixel(1, 1).0[0])).collect();
+        assert_eq!(got, vec![(Some(-2000.0), 50), (Some(-1000.0), 60), (Some(0.0), 70), (Some(1000.0), 80)]);
+        assert_eq!(s.info().z_planes[2].index, 0, "the plane at 0 µm opens first");
+        let _ = std::fs::remove_dir_all(Path::new(&p).parent().unwrap());
+    }
+
+    #[test]
+    fn missing_or_unreadable_image_files() {
+        let p = slide("gone", vec![stack(10001, "20x", 0, 0.346, 4, 4)], &[]);
+        let e = VsiSource::open(&p).err().unwrap();
+        assert!(e.contains("_s_") && e.contains("missing"), "{e}");
+        let _ = std::fs::remove_dir_all(Path::new(&p).parent().unwrap());
+        let good = ets_file(COMP_RAW, &[(vec![0, 0, 0], raw_tile(9))], 3);
+        let p = slide("bad", vec![], &[(1, b"not an ets".to_vec())]);
+        assert!(VsiSource::open(&p).err().unwrap().contains("stack1"));
+        // every way of cutting the file short is an error or a picture, never a crash
+        for cut in 0..good.len() {
+            let f = tmp("cut.ets", &good[..cut]);
+            if let Ok(py) = Pyramid::open(&f, None, 1 << 20, &[]) {
+                let _ = py.whole(64);
+            }
+        }
+        let _ = std::fs::remove_dir_all(Path::new(&p).parent().unwrap());
+    }
+
     // ---- damaged files
 
     #[test]

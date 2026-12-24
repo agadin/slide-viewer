@@ -1387,6 +1387,237 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Write `bytes` as an OIR file in its own folder and open it.
+    fn open_bytes(tag: &str, bytes: &[u8]) -> (PathBuf, Result<OirSource, String>) {
+        let dir = tmp(tag);
+        let p = dir.join("a.oir");
+        std::fs::write(&p, bytes).unwrap();
+        let s = OirSource::open(p.to_str().unwrap());
+        (dir, s)
+    }
+
+    /// An 8 × 8, 16-bit plane from a function of (x, y).
+    fn plane16(v: impl Fn(u32, u32) -> u16) -> Vec<u8> {
+        (0..64).flat_map(|i| v(i % 8, i / 8).to_le_bytes()).collect()
+    }
+
+    #[test]
+    fn pixel_size_units() {
+        let mpp = |unit: &str, v: f64, y: Option<f64>| {
+            let mut x = image_props(&[(G1, "CH1", None)], 8, 8, v, 0.0).replace("MICRO_METER", unit);
+            if let Some(y) = y {
+                x = x.replace(&format!("<commonparam:y>{v}<"), &format!("<commonparam:y>{y}<"));
+            }
+            let mut w = Writer::new();
+            w.metadata(&[(None, x)]);
+            w.plane("z001t001", G1, &plane16(|_, _| 5), 128);
+            let (dir, s) = open_bytes("unit", &w.finish());
+            let i = s.unwrap().info().clone();
+            let _ = std::fs::remove_dir_all(&dir);
+            (i.calibrated, i.mpp_x, i.mpp_y)
+        };
+        assert_eq!(mpp("MICRO_METER", 0.5, Some(0.75)), (true, 0.5, 0.75));
+        assert_eq!(mpp("NANO_METER", 500.0, None), (true, 0.5, 0.5));
+        assert_eq!(mpp("MILLI_METER", 0.5, None).0, false, "half a millimetre per pixel is not believable");
+        let (ok, x, _) = mpp("MILLI_METER", 0.002, None);
+        assert!(ok && (x - 2.0).abs() < 1e-9, "{x}");
+        assert!(mpp("MICRO_METER", 50.0, None).0);
+        for bad in [0.0, 0.001, -0.5, 50.1] {
+            assert!(!mpp("MICRO_METER", bad, None).0, "{bad}");
+        }
+    }
+
+    #[test]
+    fn channels_follow_the_order_attribute_with_their_own_pixels() {
+        const G3: &str = "00000000-aaaa-4bbb-8ccc-000000000003";
+        // CH1 (blue, 465 nm) comes second by its order; a third channel isn't in the metadata
+        let x = image_props(&[(G1, "CH1", Some((455, 475))), (G2, "", Some((640, 660)))], 8, 8, 0.5, 0.0).replace(r#"order="1""#, r#"order="9""#);
+        let mut w = Writer::new();
+        w.metadata(&[(None, x)]);
+        w.plane("z001t001", G3, &plane16(|x, y| if x >= 4 && y >= 4 { 3000 } else { 0 }), 128);
+        w.plane("z001t001", G1, &plane16(|x, y| if x < 4 && y < 4 { 3000 } else { 0 }), 128);
+        w.plane("z001t001", G2, &plane16(|x, y| if x >= 4 && y < 4 { 3000 } else { 0 }), 128);
+        let (dir, s) = open_bytes("order", &w.finish());
+        let s = s.unwrap();
+        // no wavelength: the palette's third colour (red)
+        assert_eq!(s.channel_summary(), vec![("C1".into(), [255, 0, 0]), ("CH1".into(), [0, 128, 255]), ("C3".into(), [255, 0, 0])]);
+        let t = s.tile(3, 0, 0, 0).unwrap();
+        let (a, b, c, d) = (t.get_pixel(1, 1).0, t.get_pixel(6, 1).0, t.get_pixel(6, 6).0, t.get_pixel(1, 6).0);
+        assert!(a[2] == 255 && a[0] == 0 && b[0] == 255 && b[2] == 0 && c[0] == 255 && d == [0; 3], "{a:?} {b:?} {c:?} {d:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn spectral_scan_has_a_channel_per_wavelength() {
+        // the LAMBDA axis starts at 400 nm in steps of 10 nm
+        let x = image_props(&[(G1, "CHS", None)], 8, 8, 0.5, 0.0).replace(r#"enable="false""#, r#"enable="true""#);
+        let mut w = Writer::new();
+        w.metadata(&[(None, x)]);
+        w.plane("l002z001t001", G1, &plane16(|x, _| if x < 4 { 0 } else { 3000 }), 128);
+        w.plane("l001z001t001", G1, &plane16(|x, _| if x < 4 { 3000 } else { 0 }), 128);
+        let (dir, s) = open_bytes("lambda", &w.finish());
+        let s = s.unwrap();
+        assert_eq!(s.channel_summary(), vec![("CHS 400 nm".into(), [85, 0, 255]), ("CHS 410 nm".into(), [64, 0, 255])]);
+        let t = s.tile(3, 0, 0, 0).unwrap();
+        assert!((t.get_pixel(0, 0).0[0] as i32 - 85).abs() <= 1 && (t.get_pixel(7, 0).0[0] as i32 - 64).abs() <= 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sample_depths() {
+        let file = |from: &str, to: &str, px: &[u8]| {
+            let mut w = Writer::new();
+            w.metadata(&[(None, image_props(&[(G1, "CH1", None)], 8, 8, 0.5, 0.0))]);
+            w.frame(&frame_props("z001t001_0_1", 8, 8, 0.0).replace(from, to));
+            w.plane("z001t001", G1, px, 24);
+            open_bytes("depth", &w.finish())
+        };
+        // one byte per sample: a bright column 3, in chunks that end inside a row pair
+        let px: Vec<u8> = (0..64).map(|i| if i % 8 == 3 { 200 } else { 10 }).collect();
+        let (dir, s) = file("<base:depth>2<", "<base:depth>1<", &px);
+        let t = s.unwrap().tile(3, 0, 0, 0).unwrap();
+        for y in 0..8 {
+            assert_eq!((0..8).map(|x| t.get_pixel(x, y).0[0]).collect::<Vec<_>>(), vec![0, 0, 0, 255, 0, 0, 0, 0], "row {y}");
+        }
+        assert!(file("<base:depth>2<", "<base:depth>4<", &px).1.err().unwrap().contains("4-byte"));
+        assert!(file("GlayScale", "RGB", &px).1.err().unwrap().contains("RGB"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn chunks_go_by_their_number_not_their_place_in_the_file() {
+        // each row its own value; the index lists the chunks last to first, and one twice
+        let mut w = Writer::new();
+        w.metadata(&[(None, image_props(&[(G1, "CH1", None)], 8, 8, 0.5, 0.0))]);
+        w.plane("z001t001", G1, &plane16(|_, y| 1000 * y as u16), 32);
+        let pairs: Vec<Vec<u64>> = w.offsets[1..].chunks(2).map(|c| c.to_vec()).collect();
+        assert_eq!(pairs.len(), 4);
+        w.offsets.truncate(1);
+        w.offsets.extend(pairs.iter().rev().flatten());
+        w.offsets.extend(&pairs[1]);
+        let bytes = w.finish();
+        let (dir, s) = open_bytes("chunks", &bytes);
+        let t = s.unwrap().tile(3, 0, 0, 0).unwrap();
+        // black at 0, full at 7000
+        let rows: Vec<u8> = (0..8).map(|y| t.get_pixel(3, y).0[0]).collect();
+        assert!(rows.windows(2).all(|r| r[0] <= r[1]) && rows[0] == 0 && rows[7] == 255 && rows[4] > 100 && rows[4] < 200, "{rows:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+        // without the index's marker the blocks are found one after another
+        let mut b = bytes.clone();
+        let at = u64_at(&b, 40).unwrap() as usize;
+        b[at..at + 4].copy_from_slice(&[0; 4]);
+        let (dir, s) = open_bytes("noindex", &b);
+        assert_eq!(s.unwrap().tile(3, 0, 0, 0).unwrap(), t);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn plane_distances() {
+        // no Z step: the frames' own positions, uneven, and not in file order
+        let offsets = |dz: f64, frames: bool| {
+            let mut w = Writer::new();
+            w.metadata(&[(None, image_props(&[(G1, "CH1", None)], 8, 8, 0.5, dz))]);
+            for (z, um) in [(4, 103.5), (1, 100.0), (2, 101.0)] {
+                if frames {
+                    w.frame(&frame_props(&format!("z{z:03}t001_0_1"), 8, 8, um));
+                }
+                w.plane(&format!("z{z:03}t001"), G1, &plane16(|_, _| 100 * z), 128);
+            }
+            let (dir, s) = open_bytes("dz", &w.finish());
+            let r: Vec<Option<f64>> = s.unwrap().info().z_planes.iter().map(|z| z.offset_nm).collect();
+            let _ = std::fs::remove_dir_all(&dir);
+            r
+        };
+        assert_eq!(offsets(0.0, true), vec![Some(-1000.0), Some(0.0), Some(2500.0)]);
+        assert_eq!(offsets(0.5, true), vec![Some(-500.0), Some(0.0), Some(1000.0)], "planes 1, 2 and 4: one is missing");
+        assert_eq!(offsets(0.0, false), vec![None; 3]);
+    }
+
+    #[test]
+    fn a_file_cut_short_never_crashes() {
+        let mut w = Writer::new();
+        w.metadata(&[(None, image_props(&[(G1, "CH1", None)], 8, 8, 0.5, 0.0))]);
+        w.frame(&frame_props("z001t001_0_1", 8, 8, 0.0));
+        w.plane("z001t001", G1, &plane16(|x, y| (x * y) as u16), 48);
+        let full = w.finish();
+        let dir = tmp("cut");
+        let p = dir.join("c.oir");
+        let mut opened = 0;
+        for cut in (0..full.len()).step_by(5) {
+            std::fs::write(&p, &full[..cut]).unwrap();
+            if let Ok(s) = OirSource::open(p.to_str().unwrap()) {
+                assert_eq!(s.tile(3, 0, 0, 0).unwrap().dimensions(), (8, 8));
+                opened += 1;
+            }
+        }
+        assert!(opened > 0, "a file that only lost its end still opens");
+        // a header whose index is inside the header, or past the end
+        for at in [0u64, 95, full.len() as u64] {
+            let mut b = full.clone();
+            b[40..48].copy_from_slice(&at.to_le_bytes());
+            assert!(parse_header(&b).is_err(), "{at}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A reader's folder of pyramids on disk: its name differs per file and follows changes to it,
+    /// and only the newest folders and the one being opened are kept.
+    pub(crate) fn check_disk_cache(tag: &str, key: fn(&str) -> String, prune: fn(&Path, &str)) {
+        let dir = tmp(&format!("cache-{tag}"));
+        let file = |n: &str, bytes: &[u8]| {
+            let p = dir.join(n).to_string_lossy().into_owned();
+            std::fs::write(&p, bytes).unwrap();
+            p
+        };
+        let (a, b) = (file("a", &[1]), file("b", &[1]));
+        let old = key(&a);
+        assert_ne!(old, key(&b), "two slides never share pictures");
+        assert_eq!(old, key(&a));
+        file("a", &[1, 2]);
+        assert_ne!(old, key(&a), "a changed file is read again");
+        // the opened file's folder is the oldest of nine
+        let root = dir.join("root");
+        for n in [key(&a)].into_iter().chain((0..8).map(|k| format!("other{k}"))) {
+            std::fs::create_dir_all(root.join(n).join("z0")).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        std::fs::write(root.join("a-file"), b"").unwrap();
+        prune(&root, &a);
+        let mut left: Vec<String> = std::fs::read_dir(&root).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        left.sort();
+        let mut want = vec![key(&a), "a-file".into(), "other3".into(), "other4".into(), "other5".into(), "other6".into(), "other7".into()];
+        want.sort();
+        assert_eq!(left, want);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn disk_cache() {
+        check_disk_cache("oir", cache_key, prune);
+    }
+
+    #[test]
+    fn levels_of_a_larger_image() {
+        // 600 × 300, dark to bright from left to right
+        let (w, h) = (600u32, 300u32);
+        let px: Vec<u8> = (0..w * h).flat_map(|i| ((i % w) as u16 * 5).to_le_bytes()).collect();
+        let mut wr = Writer::new();
+        wr.metadata(&[(None, image_props(&[(G1, "CH1", None)], w, h, 0.5, 0.0))]);
+        wr.plane("z001t001", G1, &px, 70_001);
+        let (dir, s) = open_bytes("large", &wr.finish());
+        let s = s.unwrap();
+        assert_eq!(s.info().levels.iter().map(|l| (l.width, l.height, l.downsample)).collect::<Vec<_>>(), vec![(600, 300, 1.0), (300, 150, 2.0)]);
+        // the last tile of the full size, and the whole picture at 1/4
+        let t = s.tile(10, 2, 1, 0).unwrap();
+        assert_eq!(t.dimensions(), (88, 44));
+        assert!(t.get_pixel(87, 43).0[0] > 250);
+        let t = s.tile(8, 0, 0, 0).unwrap();
+        assert_eq!(t.dimensions(), (150, 75));
+        let (l, m, r) = (t.get_pixel(2, 40).0[0], t.get_pixel(75, 40).0[0], t.get_pixel(147, 40).0[0]);
+        assert!(l < 10 && m.abs_diff(127) < 8 && r > 245, "{l} {m} {r}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     // ---- damaged files
 
     #[test]

@@ -1104,6 +1104,163 @@ mod tests {
         v.to_le_bytes().repeat(n as usize)
     }
 
+    #[test]
+    fn variant_types() {
+        // (type, bytes) → value; another value right after shows the length is right too
+        let v = |t: u16, b: &[u8]| {
+            let mut s = [&t.to_le_bytes()[..], b].concat();
+            let n = s.len();
+            s.extend(vt_i4(77));
+            let (v, q) = read_variant(&s, 0).unwrap();
+            assert_eq!((q, read_variant(&s, q)), (n, Some((Val::Int(77), n + 6))), "type {t}");
+            v
+        };
+        assert_eq!((v(0, &[]), v(1, &[])), (Val::Empty, Val::Empty));
+        assert_eq!((v(2, &[0xFE, 0xFF]), v(11, &[0xFF, 0xFF])), (Val::Int(-2), Val::Int(-1)));
+        assert_eq!((v(3, &[0xFE, 0xFF, 0xFF, 0xFF]), v(22, &[1, 0, 0, 0])), (Val::Int(-2), Val::Int(1)));
+        assert_eq!((v(19, &[0xFF; 4]), v(23, &[0, 0, 0, 0x80])), (Val::Int(0xFFFF_FFFF), Val::Int(0x8000_0000)));
+        assert_eq!((v(4, &1.5f32.to_le_bytes()), v(5, &0.1f64.to_le_bytes()), v(7, &2.5f64.to_le_bytes())), (Val::Real(1.5), Val::Real(0.1), Val::Real(2.5)));
+        assert_eq!((v(20, &(-3i64).to_le_bytes()), v(21, &5u64.to_le_bytes())), (Val::Int(-3), Val::Int(5)));
+        assert_eq!((v(9, &[0; 16]), v(13, &[0; 16]), v(66, &[3, 0, 1, 2, 3])), (Val::Other, Val::Other, Val::Other));
+        assert_eq!((v(63, &[2, 0, 0, 0, 8, 9]), v(69, &[4, 0, 0, 0, b'a', 0, 0, 0])), (Val::Blob(6, 2), Val::Str("a".into())));
+        // numbers written as text, and whole numbers written as reals
+        assert_eq!((Val::Str(" 0.5 ".into()).as_f64(), Val::Int(3).as_f64(), Val::Empty.as_f64()), (Some(0.5), Some(3.0), None));
+        assert_eq!((Val::Real(76.0).as_i64(), Val::Real(76.5).as_i64()), (Some(76), None));
+        // a length past the end of the stream
+        assert_eq!(read_variant(&[65, 0, 0xFF, 0xFF, 0xFF, 0xFF, 1], 0), None);
+        assert_eq!(read_variant(&[8, 0, 0xFF, 0xFF, 0xFF, 0xFF, 1], 0), None);
+    }
+
+    #[test]
+    fn calibration_units() {
+        let open = |tags: &[(u32, Vec<u8>)]| {
+            let p = write_zvi("cal", tags, &[(item_stream(0, 0, 0, 40, 30, 2, 4, &gray16(1200, 5)), vec![])]);
+            let i = ZviSource::open(p.to_str().unwrap()).unwrap().info().clone();
+            let _ = std::fs::remove_file(&p);
+            (i.calibrated, i.mpp_x, i.mpp_y)
+        };
+        // half a micrometre in µm, nm, mm, cm and m
+        for (v, unit) in [(0.5, 76), (500.0, 77), (5e-4, 75), (5e-5, 74), (5e-7, 72)] {
+            let (ok, x, y) = open(&[(769, vt_r8(v)), (770, vt_i4(unit)), (772, vt_r8(v * 2.0)), (773, vt_i4(unit))]);
+            assert!(ok && (x - 0.5).abs() < 1e-9 && (y - 1.0).abs() < 1e-9, "unit {unit}: {x} {y}");
+        }
+        assert_eq!(open(&[(769, vt_r8(0.5)), (770, vt_i4(76))]), (true, 0.5, 0.5), "no Y scale: square pixels");
+        assert!(open(&[(769, vt_r8(50.0))]).0);
+        for bad in [0.0, 0.001, -0.5, 50.1, f64::NAN] {
+            assert!(!open(&[(769, vt_r8(bad)), (770, vt_i4(76))]).0, "{bad}");
+        }
+        assert!(!open(&[]).0);
+    }
+
+    #[test]
+    fn colour_mosaic_by_stage_position() {
+        // 20 × 20 px tiles at 0.5 µm: tile 7 is 10 µm right and 5 µm down of tile 3
+        let tile = |c: [u8; 3]| [c[2], c[1], c[0]].repeat(400);
+        let at = |x: f64, y: f64| vec![(2073, vt_r8(x)), (2074, vt_r8(y))];
+        let items = [(item_stream(0, 0, 7, 20, 20, 3, 1, &tile([200, 60, 20])), at(1010.0, 505.0)), (item_stream(0, 0, 3, 20, 20, 3, 1, &tile([10, 90, 170])), at(1000.0, 500.0))];
+        let p = write_zvi("mosaic", &[(769, vt_r8(0.5)), (770, vt_i4(76)), (772, vt_r8(0.5)), (773, vt_i4(76))], &items);
+        let s = ZviSource::open(p.to_str().unwrap()).unwrap();
+        assert_eq!((s.info().width, s.info().height), (40, 30));
+        let t = s.tile(dz_max_level(40, 30), 0, 0, 0).unwrap();
+        for (x, y, want) in [(0, 0, [10, 90, 170]), (19, 19, [10, 90, 170]), (20, 10, [200, 60, 20]), (39, 29, [200, 60, 20]), (20, 9, [255; 3]), (19, 20, [255; 3])] {
+            assert_eq!(t.get_pixel(x, y).0, want, "({x}, {y})");
+        }
+        let _ = std::fs::remove_file(&p);
+    }
+
+    #[test]
+    fn plane_distances_and_order() {
+        // planes 9, 2 and 5 in the file, at uneven focus positions; brighter with height
+        let items: Vec<_> = [(9, 13.5, 3000), (2, 10.0, 1000), (5, 11.0, 2000)].iter().map(|(z, um, v)| (item_stream(*z, 0, 0, 40, 30, 2, 4, &gray16(1200, *v)), vec![(2072, vt_r8(*um))])).collect();
+        let open = |tags: &[(u32, Vec<u8>)]| {
+            let p = write_zvi("z", tags, &items);
+            let s = ZviSource::open(p.to_str().unwrap()).unwrap();
+            let r: Vec<(Option<f64>, u8)> = s.info().z_planes.iter().map(|z| (z.offset_nm, s.tile(dz_max_level(40, 30), 0, 0, z.index).unwrap().get_pixel(3, 3).0[0])).collect();
+            let _ = std::fs::remove_file(&p);
+            r
+        };
+        // the stretch is from the middle plane (2000 black, 2001 white)
+        assert_eq!(open(&[]), vec![(Some(-1000.0), 0), (Some(0.0), 0), (Some(2500.0), 255)], "focus positions");
+        // a Z step of 500 nm (unit 77) times the planes' numbers
+        assert_eq!(open(&[(775, vt_r8(500.0)), (776, vt_i4(77))]).iter().map(|z| z.0).collect::<Vec<_>>(), vec![Some(-1500.0), Some(0.0), Some(2000.0)]);
+    }
+
+    /// The offset of the index block's Z value in an `item_stream`.
+    fn index_at(s: &[u8]) -> usize {
+        s.windows(6).position(|w| w == [65, 0, 128, 0, 0, 0]).unwrap() + 6 + 8
+    }
+
+    #[test]
+    fn only_the_first_time_point_is_shown() {
+        let mut later = item_stream(0, 0, 0, 40, 30, 1, 3, &[200; 1200]);
+        let k = index_at(&later) + 8;
+        later[k] = 1;
+        let first = item_stream(0, 0, 0, 40, 30, 1, 3, &[90; 1200]);
+        let p = write_zvi("t", &[], &[(first, vec![]), (later.clone(), vec![])]);
+        let s = ZviSource::open(p.to_str().unwrap()).unwrap();
+        // one 8-bit grey channel is shown as it is
+        assert_eq!(s.tile(dz_max_level(40, 30), 0, 0, 0).unwrap().get_pixel(0, 0).0, [90; 3]);
+        let p = write_zvi("t", &[], &[(later, vec![])]);
+        assert!(ZviSource::open(p.to_str().unwrap()).err().unwrap().contains("first time point"));
+        let _ = std::fs::remove_file(&p);
+    }
+
+    #[test]
+    fn channels_without_a_colour() {
+        // channel 4 before channel 1 in the file: blue for the first by number, green for the next
+        let half = |left: bool| -> Vec<u8> { (0..1200u32).flat_map(|i| (if (i % 40 < 20) == left { 3000u16 } else { 0 }).to_le_bytes()).collect() };
+        let items = [(item_stream(0, 4, 0, 40, 30, 2, 4, &half(false)), vec![]), (item_stream(0, 1, 0, 40, 30, 2, 4, &half(true)), vec![])];
+        let p = write_zvi("cols", &[], &items);
+        let s = ZviSource::open(p.to_str().unwrap()).unwrap();
+        assert_eq!(s.channel_summary(), vec![("C1".into(), [0, 0, 255]), ("C4".into(), [0, 255, 0])]);
+        let t = s.tile(dz_max_level(40, 30), 0, 0, 0).unwrap();
+        assert_eq!((t.get_pixel(2, 2).0, t.get_pixel(38, 2).0), ([0, 0, 255], [0, 255, 0]));
+        let _ = std::fs::remove_file(&p);
+    }
+
+    #[test]
+    fn compressed_planes() {
+        // JPEG planes have 0 or 1 "valid bits"
+        let jpeg = |w: u32, h: u32| {
+            let img = image::GrayImage::from_fn(w, h, |x, y| image::Luma([if x < w / 2 { 40 } else { 220 } + ((x * 7 + y * 13) % 5) as u8]));
+            let mut out = Vec::new();
+            image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 100).encode(img.as_raw(), w, h, image::ExtendedColorType::L8).unwrap();
+            out.resize(out.len().max(1024), 0);
+            out
+        };
+        let open = |body: &[u8]| {
+            let mut s = item_stream(0, 0, 0, 40, 30, 1, 3, body);
+            let at = s.len() - body.len() - 4;
+            s[at..at + 4].copy_from_slice(&1u32.to_le_bytes());
+            let p = write_zvi("jpeg", &[], &[(s, vec![])]);
+            let r = ZviSource::open(p.to_str().unwrap()).and_then(|s| s.tile(dz_max_level(40, 30), 0, 0, 0));
+            let _ = std::fs::remove_file(&p);
+            r
+        };
+        let t = open(&jpeg(40, 30)).unwrap();
+        assert!((t.get_pixel(3, 3).0[0] as i32 - 42).abs() < 6 && (t.get_pixel(35, 25).0[0] as i32 - 222).abs() < 6);
+        assert!(open(&jpeg(30, 40)).unwrap_err().contains("size"));
+        assert!(open(&[1; 1100]).is_err(), "not a JPEG");
+        let zlib = [b"WZL".to_vec(), vec![0; 1100]].concat();
+        assert!(open(&zlib).unwrap_err().contains("zlib"));
+    }
+
+    #[test]
+    fn a_header_cut_short_is_an_error() {
+        let s = item_stream(0, 0, 0, 40, 30, 1, 3, &[]);
+        for cut in 0..s.len() {
+            assert!(parse_item_header(&s[..cut]).is_err(), "{cut} of {}", s.len());
+        }
+        assert!(parse_item_header(&s).is_ok());
+        assert!(parse_item_header(&item_stream(0, 0, 0, 0, 30, 1, 3, &[])).is_err());
+        assert!(parse_item_header(&item_stream(0, 0, 0, 40, 0, 1, 3, &[])).is_err());
+    }
+
+    #[test]
+    fn disk_cache() {
+        crate::source::oir::tests::check_disk_cache("zvi", cache_key, prune);
+    }
+
     // ---- damaged files
 
     #[test]

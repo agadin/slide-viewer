@@ -1277,6 +1277,150 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    fn dim(id: u32, n: u64, length: f64, unit: &str, inc: u64) -> Dim {
+        Dim { id, n, length, unit: unit.into(), inc }
+    }
+
+    fn image(dims: Vec<Dim>, bits: &[u32]) -> LifImage {
+        LifImage { dims, channels: bits.iter().map(|b| Chan { lut: "Gray".into(), resolution: *b, inc: 0 }).collect(), ..LifImage::default() }
+    }
+
+    #[test]
+    fn pixel_size_units() {
+        // 101 samples over 50 µm, in every unit: 0.5 µm apart
+        for (len, unit) in [(50e-6, "m"), (50e-6, ""), (0.05, "mm"), (50.0, "um"), (50.0, "µm"), (50.0, "\u{3bc}m"), (50_000.0, "nm"), (-50e-6, "m")] {
+            let (x, y) = image(vec![dim(1, 101, len, unit, 1), dim(2, 51, len, unit, 101)], &[8]).mpp().unwrap();
+            assert!((x - 0.5).abs() < 1e-9 && (y - 1.0).abs() < 1e-9, "{len} {unit}: {x} {y}");
+        }
+        // no length for Y: square pixels
+        assert_eq!(image(vec![dim(1, 101, 50.0, "um", 1), dim(2, 51, 0.0, "um", 101)], &[8]).mpp(), Some((0.5, 0.5)));
+        assert!(image(vec![dim(1, 101, 5000.0, "um", 1)], &[8]).mpp().is_some(), "50 µm per pixel");
+        for bad in [5010.0, 0.1, 0.0, f64::NAN, f64::INFINITY] {
+            assert_eq!(image(vec![dim(1, 101, bad, "um", 1)], &[8]).mpp(), None, "{bad}");
+        }
+        assert_eq!(image(vec![dim(1, 1, 5.0, "um", 1)], &[8]).mpp(), None, "one sample has no spacing");
+    }
+
+    #[test]
+    fn time_units() {
+        let t = |len: f64, unit: &str| image(vec![dim(4, 3, len, unit, 1)], &[8]).time_seconds();
+        assert_eq!(t(4.0, "s"), vec![Some(0.0), Some(2.0), Some(4.0)]);
+        assert_eq!(t(4.0, ""), vec![Some(0.0), Some(2.0), Some(4.0)]);
+        assert_eq!(t(4000.0, "ms"), vec![Some(0.0), Some(2.0), Some(4.0)]);
+        assert_eq!(t(4.0, "min"), vec![Some(0.0), Some(120.0), Some(240.0)]);
+        assert_eq!(t(1.0, "h"), vec![Some(0.0), Some(1800.0), Some(3600.0)]);
+        for (len, unit) in [(4.0, "fortnight"), (0.0, "s"), (-4.0, "s")] {
+            assert_eq!(t(len, unit), vec![None; 3], "{len} {unit}");
+        }
+    }
+
+    #[test]
+    fn mosaic_flips_and_swaps() {
+        // stage positions in metres: b is 10 µm along x from a, c is 5 µm along y; 0.5 × 0.25 µm pixels
+        let mut im = image(vec![dim(1, 8, 0.0, "m", 1), dim(2, 8, 0.0, "m", 8), dim(10, 3, 0.0, "", 64)], &[8]);
+        im.tiles = [(1.0, 2.0), (1.0 + 10e-6, 2.0), (1.0, 2.0 + 5e-6)].map(|p| TileInfo { field: None, pos: Some(p) }).to_vec();
+        let at = |fx: bool, fy: bool, swap: bool| {
+            let im = LifImage { flip_x: fx, flip_y: fy, swap_xy: swap, ..im.clone() };
+            layout_tiles(&im, Some((0.5, 0.25))).iter().map(|t| (t.1, t.2)).collect::<Vec<_>>()
+        };
+        assert_eq!(at(false, false, false), vec![(0, 0), (20, 0), (0, 20)]);
+        assert_eq!(at(true, false, false), vec![(20, 0), (0, 0), (20, 20)]);
+        assert_eq!(at(false, true, false), vec![(0, 20), (20, 20), (0, 0)]);
+        assert_eq!(at(false, false, true), vec![(0, 0), (0, 40), (10, 0)], "x and y change places before scaling");
+        // fewer <Tile>s than the image has: only the first is placed
+        im.tiles.pop();
+        assert_eq!(layout_tiles(&im, Some((0.5, 0.25))), vec![(0, 0, 0)]);
+    }
+
+    #[test]
+    fn layouts_that_cant_be_read() {
+        let xy = |xi: u64| vec![dim(1, 4, 0.0, "", xi), dim(2, 4, 0.0, "", 8)];
+        assert!(image(xy(2), &[16]).validate(32).is_ok());
+        assert!(image(xy(2), &[16]).validate(31).is_err(), "one byte short");
+        assert!(image(xy(1), &[16]).validate(99).unwrap_err().contains("stride"));
+        assert!(image(xy(1), &[9]).validate(99).is_err(), "9 bits take two bytes");
+        assert!(image(xy(1), &[8, 16]).validate(99).unwrap_err().contains("bit depths"));
+        assert!(image(xy(1), &[]).validate(99).is_err());
+        assert!(image(vec![dim(1, 4, 0.0, "", 1)], &[8]).validate(99).is_err(), "no Y");
+    }
+
+    #[test]
+    fn stack_taken_downwards() {
+        // Z length negative: file plane 0 is the highest
+        let px: Vec<u8> = [50u8, 100, 150].iter().flat_map(|v| vec![*v; 64]).collect();
+        let el = element("down", "MemBlock_2", 192, &[(1, 8, 0.0, 1), (2, 8, 0.0, 8), (3, 3, -4e-6, 64)], &[("Gray", 8, 0)], "");
+        let p = std::env::temp_dir().join(format!("sv-lif-down-{}.lif", std::process::id()));
+        std::fs::write(&p, build_lif(&wrap(&el), &[("MemBlock_2", &px)])).unwrap();
+        let s = LifSource::open(p.to_str().unwrap()).unwrap();
+        // stretched around the middle plane's 100: 150 is white, 50 black
+        let got: Vec<(Option<f64>, u8)> = s.info().z_planes.iter().map(|z| (z.offset_nm, s.tile(3, 0, 0, z.index).unwrap().get_pixel(4, 4).0[0])).collect();
+        assert_eq!(got, vec![(Some(-2000.0), 255), (Some(0.0), 0), (Some(2000.0), 0)]);
+        assert_eq!(s.zs, vec![2, 1, 0]);
+        let _ = std::fs::remove_file(&p);
+    }
+
+    #[test]
+    fn brightfield_mosaic_keeps_its_colours() {
+        // interleaved B, G, R; two 4 × 4 tiles on a diagonal, so two corners have no picture
+        let px: Vec<u8> = (0..2u8).flat_map(|m| (0..16u8).flat_map(move |i| [10 + i, 100 + i, 200 + m])).collect();
+        let tiles = r#"<Attachment Name="TileScanInfo"><Tile FieldX="0" FieldY="1"/><Tile FieldX="1" FieldY="0"/></Attachment>"#;
+        let el = element("he", "MemBlock_2", 96, &[(1, 4, 0.0, 3), (2, 4, 0.0, 12), (10, 2, 0.0, 48)], &[("Red", 8, 2), ("Green", 8, 1), ("Blue", 8, 0)], tiles);
+        let p = std::env::temp_dir().join(format!("sv-lif-rgb-{}.lif", std::process::id()));
+        std::fs::write(&p, build_lif(&wrap(&el), &[("MemBlock_2", &px)])).unwrap();
+        let s = LifSource::open(p.to_str().unwrap()).unwrap();
+        let t = s.tile(3, 0, 0, 0).unwrap();
+        assert_eq!(t.dimensions(), (8, 8));
+        // (x, y) in a tile is sample y × 4 + x
+        assert_eq!((t.get_pixel(1, 4).0, t.get_pixel(3, 7).0), ([200, 101, 11], [200, 115, 25]), "tile 0, bottom left");
+        assert_eq!((t.get_pixel(4, 0).0, t.get_pixel(6, 2).0), ([201, 100, 10], [201, 110, 20]), "tile 1, top right");
+        assert_eq!((t.get_pixel(0, 0).0, t.get_pixel(7, 7).0), ([255; 3], [255; 3]), "no tile: white, like glass");
+        let _ = std::fs::remove_file(&p);
+    }
+
+    #[test]
+    fn unnamed_colours_and_version_1_files() {
+        // version 1: block sizes in 32 bits
+        let el = element("v1", "M", 192, &[(1, 8, 0.0, 1), (2, 8, 0.0, 8)], &[("Odd 1", 8, 0), ("Blue", 8, 64), ("Odd 2", 8, 128)], "");
+        let xml = wrap(&el).replace(r#"Version="2""#, r#"Version="1""#);
+        let mut b = build_lif(&xml, &[]);
+        b.extend(0x70u32.to_le_bytes());
+        b.extend([0, 0, 0, 0, 0x2A]);
+        b.extend(192u32.to_le_bytes());
+        b.push(0x2A);
+        b.extend(1u32.to_le_bytes());
+        b.extend(utf16le("M"));
+        b.extend(vec![9; 192]);
+        let s = open_bytes("v1", &b).unwrap();
+        assert_eq!(s.summary(), ("v1".into(), vec![[0, 255, 0], [0, 0, 255], [255, 0, 0]]), "green, then red, where the file has no plain colour");
+    }
+
+    #[test]
+    fn a_file_cut_short_keeps_its_whole_images() {
+        let el = |n: &str, m: &str| element(n, m, 64, &[(1, 8, 0.0, 1), (2, 8, 0.0, 8)], &[("Gray", 8, 0)], "");
+        let full = build_lif(&wrap(&(el("a", "MemBlock_2") + &el("b", "MemBlock_3"))), &[("MemBlock_2", &[7; 64]), ("MemBlock_3", &[8; 64])]);
+        let block = 17 + 5 + 20 + 64;
+        for cut in (0..full.len()).step_by(3).chain(full.len() - block - 2..=full.len()) {
+            let r = open_bytes("cut", &full[..cut]);
+            let want = if cut == full.len() { 2 } else { usize::from(cut >= full.len() - block) };
+            assert_eq!(r.map(|s| s.info().series.len().max(1)).unwrap_or(0), want, "cut at {cut} of {}", full.len());
+        }
+    }
+
+    #[test]
+    fn disk_cache() {
+        crate::source::oir::tests::check_disk_cache("lif", cache_key, prune);
+    }
+
+    #[test]
+    fn only_red_green_and_blue_8_bit_is_a_photo() {
+        let rgb = |luts: &[&str], bits: u32| LifImage { channels: luts.iter().map(|l| Chan { lut: l.to_string(), resolution: bits, inc: 0 }).collect(), ..LifImage::default() }.is_rgb();
+        assert!(rgb(&["Red", "Green", "Blue"], 8) && rgb(&["blue", "green", "red"], 8));
+        assert!(!rgb(&["Red", "Green", "Blue"], 12), "three fluorescence channels");
+        assert!(!rgb(&["Red", "Green", "Cyan"], 8));
+        assert!(!rgb(&["Red", "Green"], 8));
+        assert!(!rgb(&["Red", "Green", "Blue", "Gray"], 8));
+    }
+
     fn open_bytes(tag: &str, bytes: &[u8]) -> Result<LifSource, String> {
         let p = std::env::temp_dir().join(format!("sv-lif-{tag}-{}.lif", std::process::id()));
         std::fs::write(&p, bytes).unwrap();

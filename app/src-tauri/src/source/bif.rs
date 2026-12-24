@@ -1057,6 +1057,8 @@ pub(crate) mod tests {
         Rational(u32, u32),
         /// tile data: writes both the offsets (324) and the byte counts (325)
         Tiles(Vec<Vec<u8>>),
+        /// one strip of pixels: writes its offset (273) and byte count (279)
+        Strip(Vec<u8>),
         /// field type, count, value field as is
         Raw(u16, u64, u64),
     }
@@ -1078,6 +1080,11 @@ pub(crate) mod tests {
                     V::Bytes(b) => es.push((*tag, 7, b.len() as u64, b.clone())),
                     V::Rational(n, d) => es.push((*tag, 5, 1, [n.to_le_bytes(), d.to_le_bytes()].concat())),
                     V::Raw(ty, n, x) => es.push((*tag, *ty, *n, word(*x))),
+                    V::Strip(b) => {
+                        es.push((273, 4, 1, (f.len() as u32).to_le_bytes().to_vec()));
+                        es.push((279, 4, 1, (b.len() as u32).to_le_bytes().to_vec()));
+                        f.extend(b);
+                    }
                     V::Tiles(ts) => {
                         let (mut offs, mut lens) = (Vec::new(), Vec::new());
                         for t in ts {
@@ -1157,6 +1164,195 @@ pub(crate) mod tests {
     }
 
     const ISCAN: &str = r#"<iScan Magnification="40" ScanRes="0.25"/>"#;
+
+    /// Close to a colour (tiles are JPEG).
+    #[track_caller]
+    pub(crate) fn near(got: &image::Rgb<u8>, want: [u8; 3]) {
+        assert!(got.0.iter().zip(want).all(|(a, b)| a.abs_diff(b) <= 4), "{:?}, not {want:?}", got.0);
+    }
+
+    #[test]
+    fn tiff_values_classic_and_big() {
+        for big in [false, true] {
+            let dirs = [
+                vec![
+                    (256, V::Short(70)),
+                    (257, V::Long(70_000)),
+                    (270, V::Text("two words".into())),
+                    (282, V::Rational(10, 4)),
+                    (283, V::Rational(10, 0)),
+                    (296, V::Raw(3, 1, 3)),
+                    (324, V::Tiles(vec![vec![1; 10], vec![2; 20], vec![3; 30]])),
+                    (700, V::Bytes(b"<x/>\0\0\0".to_vec())),
+                    (701, V::Raw(1, 3, 0x03_02_01)),
+                    (702, V::Raw(3, 2, 0x0004_0003)),
+                ],
+                vec![(256, V::Raw(13, 1, 9)), (257, V::Raw(16, 1 << 31, 8)), (258, V::Raw(4, 5, u32::MAX as u64 - 9))],
+            ];
+            let t = Tiff::open(&temp_file(&format!("values{big}.tif"), &tiff_file(big, &dirs))).unwrap();
+            assert_eq!(t.ifds.len(), 2);
+            assert_eq!((t.uint(0, 256), t.uint(0, 257), t.uint(1, 256)), (Some(70), Some(70_000), Some(9)));
+            assert_eq!((t.text(0, 270).as_deref(), t.text(0, 700).as_deref()), (Some("two words"), Some("<x/>")));
+            assert_eq!((t.rational(0, 282), t.rational(0, 283), t.rational(0, 256)), (Some(2.5), None, None));
+            assert_eq!((t.uints(0, 701), t.uints(0, 702)), (Some(vec![1, 2, 3]), Some(vec![3, 4])));
+            // tile offsets (32- or 64-bit) and lengths: they lead to the tiles' bytes
+            let (o, n) = (t.uints(0, 324).unwrap(), t.uints(0, 325).unwrap());
+            assert_eq!(n, vec![10, 20, 30]);
+            for k in 0..3 {
+                assert_eq!(read_vec(&t.file, o[k], n[k] as usize).unwrap(), vec![k as u8 + 1; n[k] as usize]);
+            }
+            // values that can't be in the file
+            assert_eq!((t.uints(1, 257), t.uints(1, 258), t.uints(1, 999), t.uints(5, 256)), (None, None, None, None));
+            // cut short anywhere: an error or fewer directories
+            let f = tiff_file(big, &dirs);
+            for cut in 0..f.len() {
+                if let Ok(t) = Tiff::open(&temp_file(&format!("cut{big}.tif"), &f[..cut])) {
+                    assert!(t.ifds.len() < 3);
+                    let _ = t.uints(0, 324);
+                }
+            }
+        }
+        // a directory that links to itself ends the list; one with too many entries is damage
+        let mut f = tiff_file(false, &[vec![(256, V::Short(1))]]);
+        let (n, at) = (f.len(), f[4..8].to_vec());
+        f[n - 4..].copy_from_slice(&at);
+        assert_eq!(Tiff::open(&temp_file("loop.tif", &f)).unwrap().ifds.len(), 1);
+        let d = u32::from_le_bytes(at.try_into().unwrap()) as usize;
+        f[d..d + 2].copy_from_slice(&5000u16.to_le_bytes());
+        assert!(Tiff::open(&temp_file("many.tif", &f)).is_err());
+        assert!(Tiff::open(&temp_file("mm.tif", b"MM\0*\0\0\0\x08\0\0\0\0\0\0\0\0")).err().unwrap().contains("little-endian"));
+    }
+
+    /// The colour of tile (x, y) in the tests below.
+    fn colour(x: u32, y: u32) -> [u8; 3] {
+        [40 + 60 * x as u8, 40 + 90 * y as u8, 120]
+    }
+
+    #[test]
+    fn grid_of_tiles_and_its_smaller_level() {
+        // 40 × 24 px in 16-px tiles (3 × 2); the 2nd level is a flat colour of its own. The
+        // directories are not in level order.
+        let l0: Vec<Vec<u8>> = (0..6).map(|k| if k == 4 { vec![] } else { flat_jpeg(16, 16, colour(k % 3, k / 3)) }).collect();
+        let dirs = [level(1, "20", 20, 12, vec![flat_jpeg(16, 16, [250, 10, 10]), flat_jpeg(16, 16, [10, 10, 250])]), with(level(0, "40", 40, 24, l0), TAG_XMP, V::Text(ISCAN.into()))];
+        for big in [false, true] {
+            let s = open_bif(&format!("grid{big}.bif"), &tiff_file(big, &dirs)).unwrap();
+            assert_eq!((s.info().width, s.info().height, s.info().mpp_x), (40, 24, 0.25));
+            assert_eq!(s.info().levels.iter().map(|l| (l.width, l.height, l.downsample)).collect::<Vec<_>>(), vec![(40, 24, 1.0), (20, 12, 2.0)]);
+            let max = crate::source::dz_max_level(40, 24);
+            let t = s.tile(max, 0, 0, 0).unwrap();
+            assert_eq!(t.dimensions(), (40, 24));
+            for (x, y) in [(0, 0), (15, 15), (16, 0), (31, 15), (32, 0), (39, 15), (0, 16), (15, 23), (32, 16), (39, 23)] {
+                near(t.get_pixel(x, y), colour(x / 16, y / 16));
+            }
+            near(t.get_pixel(20, 20), [255; 3]); // an empty tile is white
+            // half size comes from the 2nd level, a little more than half from the full one
+            let t = s.tile(max - 1, 0, 0, 0).unwrap();
+            assert_eq!(t.dimensions(), (20, 12));
+            near(t.get_pixel(5, 5), [250, 10, 10]);
+            near(t.get_pixel(18, 5), [10, 10, 250]);
+            near(s.region(0, 0, 16, 16, 9, 9, 0).unwrap().get_pixel(3, 3), colour(0, 0));
+            assert!(s.region(0, 0, 0, 5, 5, 5, 0).is_err());
+        }
+    }
+
+    #[test]
+    fn stitched_tiles_overlap_as_the_metadata_says() {
+        // two 16-px tiles with 4 px overlap; 9 rows of the image further down are the 2nd area
+        let xml = format!(
+            r#"{ISCAN}<EncodeInfo><SlideStitchInfo>
+            <ImageInfo AOIScanned="1" NumRows="1" NumCols="2" Width="16" Height="16" Pos-X="0" Pos-Y="25">{}</ImageInfo>
+            <ImageInfo AOIScanned="0" NumRows="9" NumCols="9" Width="16" Height="16" Pos-X="0" Pos-Y="0"/>
+            <ImageInfo AOIScanned="1" NumRows="1" NumCols="1" Width="16" Height="16" Pos-X="12" Pos-Y="0"/>
+            </SlideStitchInfo><AoiOrigin><AOI0 OriginX="0" OriginY="0"/><AOI1 OriginX="0" OriginY="0"/><AOI2 OriginX="16" OriginY="16"/></AoiOrigin></EncodeInfo>"#,
+            joint("RIGHT", 1, 2, 4.0, 0.0)
+        );
+        let tiles: Vec<Vec<u8>> = (0..4).map(|k| flat_jpeg(16, 16, colour(k % 2, k / 2))).collect();
+        let file = |xml: &str| tiff_file(false, &[with(level(0, "40", 32, 32, tiles.clone()), TAG_XMP, V::Text(xml.into()))]);
+        let s = open_bif("stitch.bif", &file(&xml)).unwrap();
+        // 16 + 12 wide; the areas' tops are 25 px apart
+        assert_eq!((s.info().width, s.info().height), (28, 41));
+        let t = s.region(0, 0, 28, 41, 28, 41, 0).unwrap();
+        near(t.get_pixel(11, 8), colour(0, 0));
+        near(t.get_pixel(12, 8), colour(1, 0)); // the later tile covers the overlap
+        near(t.get_pixel(27, 15), colour(1, 0));
+        near(t.get_pixel(20, 20), [255; 3]); // between the areas
+        near(t.get_pixel(12, 25), colour(1, 1));
+        near(t.get_pixel(27, 40), colour(1, 1));
+        near(t.get_pixel(5, 30), [255; 3]);
+        // metadata that names tiles the file doesn't have, or areas that don't add up
+        let e = open_bif("out.bif", &file(&xml.replace(r#"OriginX="16""#, r#"OriginX="32""#))).err().unwrap();
+        assert!(e.contains("outside"), "{e}");
+        assert!(open_bif("out.bif", &file(&xml.replace(r#"OriginY="16""#, r#"OriginY="32""#))).is_err());
+        assert!(open_bif("sum.bif", &file(&xml.replace(r#"<AOI1 OriginX="0" OriginY="0"/>"#, ""))).err().unwrap().contains("inconsistent"));
+        assert!(open_bif("none.bif", &file(&xml.replace(r#"AOIScanned="1""#, r#"AOIScanned="0""#))).err().unwrap().contains("scanned"));
+    }
+
+    #[test]
+    fn calibration() {
+        let mpp = |iscan: &str, res: Option<(u32, u32)>, unit: Option<u16>| {
+            let mut d = with(level(0, "40", 16, 16, vec![flat_jpeg(16, 16, [90; 3])]), TAG_XMP, V::Text(iscan.into()));
+            d.extend(res.map(|(n, k)| (TAG_X_RESOLUTION, V::Rational(n, k))));
+            d.extend(unit.map(|u| (TAG_RESOLUTION_UNIT, V::Short(u))));
+            let s = open_bif("cal.bif", &tiff_file(false, &[d])).unwrap();
+            s.info().calibrated.then_some(s.info().mpp_x)
+        };
+        let is = |v: Option<f64>, want: f64| assert!(v.is_some_and(|v| (v - want).abs() < 1e-9), "{v:?}, not {want}");
+        is(mpp(ISCAN, Some((40_000, 1)), Some(3)), 0.25);
+        // no ScanRes: pixels per cm, per inch, and per inch when the unit is left out
+        is(mpp("<iScan/>", Some((40_000, 2)), Some(3)), 0.5);
+        is(mpp("<iScan/>", Some((50_800, 1)), Some(2)), 0.5);
+        is(mpp("<iScan/>", Some((50_800, 1)), None), 0.5);
+        assert_eq!(mpp("<iScan/>", Some((40_000, 1)), Some(1)), None, "no unit: a ratio only");
+        assert_eq!(mpp("<iScan/>", Some((72, 1)), Some(2)), None, "72 dpi is a default, not a scale");
+        for bad in ["0", "-1", "51", "x"] {
+            assert_eq!(mpp(&format!(r#"<iScan ScanRes="{bad}"/>"#), None, None), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn files_that_cant_be_shown() {
+        let good = || with(level(0, "40", 32, 16, vec![flat_jpeg(16, 16, [90; 3]); 2]), TAG_XMP, V::Text(ISCAN.into()));
+        let err = |d: Vec<(u16, V)>| open_bif("bad.bif", &tiff_file(false, &[d])).err().unwrap_or_else(|| panic!("opened"));
+        assert!(open_bif("bad.bif", &tiff_file(false, &[good()])).is_ok());
+        assert!(err(with(good(), TAG_COMPRESSION, V::Short(5))).contains("compression 5"));
+        assert!(err(with(good(), TAG_DESCRIPTION, V::Text("level=1 mag=20".into()))).contains("level 0"));
+        assert!(err(with(good(), TAG_DESCRIPTION, V::Text("level=0 mag=0".into()))).contains("level 0"));
+        assert!(err(with(good(), 324, V::Tiles(vec![flat_jpeg(16, 16, [90; 3])]))).contains("offsets"));
+        assert!(err(with(good(), TAG_WIDTH, V::Long(0))).contains("size"));
+        assert!(err(good().into_iter().filter(|e| e.0 != TAG_TILE_WIDTH).collect()).contains("tiled"));
+        // a damaged tile is an error for the part of the picture that needs it
+        let s = open_bif("tile.bif", &tiff_file(false, &[with(good(), 324, V::Tiles(vec![flat_jpeg(16, 16, [90; 3]), vec![7; 50]]))])).unwrap();
+        assert!(s.region(0, 0, 16, 16, 16, 16, 0).is_ok());
+        assert!(s.region(16, 0, 16, 16, 16, 16, 0).is_err());
+    }
+
+    #[test]
+    fn label_and_thumbnail() {
+        // 3 × 2 grey pictures, not compressed
+        let pic = |name: &str, px: [u8; 6]| {
+            vec![(256, V::Long(3)), (257, V::Long(2)), (258, V::Short(8)), (259, V::Short(1)), (262, V::Short(1)), (270, V::Text(name.into())), (273, V::Strip(px.to_vec())), (277, V::Short(1)), (278, V::Long(2))]
+        };
+        let l0 = with(level(0, "40", 16, 16, vec![flat_jpeg(16, 16, [90; 3])]), TAG_XMP, V::Text(ISCAN.into()));
+        let s = open_bif("assoc.bif", &tiff_file(false, &[pic("Label Image", [1, 2, 3, 4, 5, 6]), l0, pic("Thumbnail", [60, 50, 40, 30, 20, 10])])).unwrap();
+        assert_eq!(s.info().associated, vec!["macro", "thumbnail"]);
+        let grey = |n: &str| s.associated(n).unwrap().pixels().map(|p| p.0[0]).collect::<Vec<_>>();
+        assert_eq!((grey("macro"), grey("thumbnail")), (vec![1, 2, 3, 4, 5, 6], vec![60, 50, 40, 30, 20, 10]));
+        assert!(s.associated("label").is_err());
+    }
+
+    #[test]
+    fn areas_and_their_origins() {
+        // without AoiOrigin one area starts at the corner; two can't be told apart
+        let xml = dp200_xml("LEFT").replace(r#"<AOI0 OriginX="0" OriginY="0"/>"#, "");
+        let a = parse_encode_info(&xml).unwrap();
+        assert_eq!((a[0].origin_x, a[0].origin_y), (0, 0));
+        let (i, j) = (xml.find("<ImageInfo").unwrap(), xml.find("</ImageInfo>").unwrap() + 12);
+        let two = format!("{}{}{}", &xml[..j], &xml[i..j], &xml[j..]);
+        assert!(parse_encode_info(&two).unwrap_err().contains("AoiOrigin"));
+        // what a comment holds is not metadata
+        let e = parse_xml("<A><!-- <B/> <C> --><D/></A><!-- open <E/>");
+        assert_eq!(e.iter().map(|e| (e.name.as_str(), e.parent)).collect::<Vec<_>>(), vec![("A", None), ("D", Some(0))]);
+    }
 
     // ---- damaged files
 

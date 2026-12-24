@@ -774,7 +774,10 @@ mod tests {
         assert_eq!(associated_name("Label"), Some("label"));
         assert_eq!(associated_name("Other"), None);
         assert_eq!(z_offsets(3, 0.5e-6), vec![Some(-500.0), Some(0.0), Some(500.0)]);
-        assert_eq!(z_offsets(2, f64::NAN), vec![None, None]);
+        for step in [f64::NAN, 0.0, -1e-6, f64::INFINITY] {
+            assert_eq!(z_offsets(2, step), vec![None, None], "{step}");
+        }
+        assert_eq!((cstr_bytes(b"Label\0\0x"), cstr_bytes(b"CZI")), ("Label".into(), "CZI".into()));
     }
 
     /// One picture in a hand-built CZI: channel, plane, position, size, pixel type, pixels.
@@ -884,6 +887,14 @@ mod tests {
             assert_eq!(t.get_pixel(x, y).0, want, "({x}, {y})");
         }
         assert_eq!(s.region(8, 4, 4, 4, 4, 4, 0).unwrap().get_pixel(0, 0).0, [30, 110, 210]);
+        // every pixel different, read back one for one
+        let px: Vec<u8> = (0..7 * 5).flat_map(|i| [i as u8, 100 + i as u8, 200 + i as u8]).collect();
+        let s = open_built("ramp", &[Block { c: 0, z: 0, x: 0, y: 0, w: 7, h: 5, px: PT_BGR24, data: &px }], "<ImageDocument/>").unwrap().unwrap();
+        let t = s.region(0, 0, 7, 5, 7, 5, 0).unwrap();
+        for (k, p) in t.pixels().enumerate() {
+            let k = k as u8;
+            assert_eq!(p.0, [200 + k, 100 + k, k], "pixel {k}");
+        }
         assert!(s.tile(dz_max_level(16, 12), 0, 0, 1).is_err(), "no second plane");
     }
 
@@ -894,6 +905,13 @@ mod tests {
         let s = s.unwrap();
         assert!(!s.info().calibrated);
         assert_eq!(s.tile(3, 0, 0, 0).unwrap().get_pixel(5, 5).0, [200, 20, 10]);
+        // every pixel different, with a low byte that must not show
+        let px: Vec<u8> = (0..35u8).flat_map(|k| [250, k, 251, 100 + k, 252, 200 + k]).collect();
+        let s = open_built("ramp48", &[Block { c: 0, z: 0, x: 0, y: 0, w: 7, h: 5, px: PT_BGR48, data: &px }], "<ImageDocument/>").unwrap().unwrap();
+        for (k, p) in s.region(0, 0, 7, 5, 7, 5, 0).unwrap().pixels().enumerate() {
+            let k = k as u8;
+            assert_eq!(p.0, [200 + k, 100 + k, k], "pixel {k}");
+        }
     }
 
     #[test]
