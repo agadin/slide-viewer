@@ -6,6 +6,7 @@ import { run } from "./harness";
 import "./foundation.test";
 import "./annotations.test";
 import "./annotation-model.test";
+import "./store.test";
 import "./filters.test";
 import "./filter-auto.test";
 import "./browser.test";
