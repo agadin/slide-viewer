@@ -11,7 +11,9 @@ import {
   naturalCompare,
   neighbour,
   noteAnnotationsSaved,
+  openEntry,
   openFolder,
+  rescan,
   revealDir,
   setCollapsed,
   stepSlide,
@@ -22,6 +24,7 @@ import {
 import { TaskQueue, thumbKey } from "../src/lib/thumbs";
 import { useStore } from "../src/lib/store";
 import { useSettings } from "../src/lib/settings";
+import { platform } from "../src/lib/backend";
 import type { ScanEntry, ScanResult } from "../src/lib/types";
 
 const E = (dir: string, name: string, extra: Partial<ScanEntry> = {}): ScanEntry => ({
@@ -191,6 +194,221 @@ test("browser: openFolder scans and remembers", async () => {
     delete w.__TAURI_INTERNALS__;
     useStore.getState().setBrowser({ root: null, scan: null, error: null, collapsedDirs: [] });
   }
+});
+
+test("browser: names, badges and sizes at their limits", () => {
+  eq(displayName({ name: "Skin.NDPI", ext: ".ndpi" }), "Skin", "the extension's case doesn't matter");
+  eq(displayName({ name: "Skin.ndpi", ext: "" }), "Skin.ndpi", "no known extension: the whole name");
+  eq(displayName({ name: "Skin.ndpi.zip", ext: ".ndpi" }), "Skin.ndpi.zip", "only at the end");
+  ok(matchesQuery({ dir: "Week 2", name: "a.tif" }, "  A.TIF   week "), "extra spaces and the order don't matter");
+  eq([naturalCompare("b", "a") > 0, naturalCompare("x", "x"), naturalCompare("A", "a") < 0, naturalCompare("a", "A") > 0], [true, 0, true, true], "a fixed order, also for names that differ only in case");
+  eq([fmtSize(1), fmtSize(1000), fmtSize(99_900), fmtSize(100_000), fmtSize(1e6), fmtSize(2.5e12), fmtSize(5e15)], ["1 B", "1.0 KB", "99.9 KB", "100 KB", "1.0 MB", "2.5 TB", "5000 TB"], "sizes");
+  // an annotation file that wasn't counted (too large) still makes the slide an annotated one; an empty one doesn't
+  const list = [E("A", "1.ndpi", { annotationPath: "x" }), E("A", "2.ndpi", { annotationPath: "y", annotationCount: 0 }), E("A", "3.ndpi", { annotationPath: "z", annotationCount: 4 })];
+  eq(summarize(list), { slides: 3, annotated: 2, annotations: 4 }, "footer");
+  const dir = buildRows(list, [])[0];
+  ok(dir.kind === "dir" && dir.count === 3 && dir.annotated === 2, "folder row");
+  ok(buildRows(sample(), ["Week 2"], "   ").some((r) => r.kind === "dir" && r.dir === "Week 2" && !r.open), "spaces aren't a search: folders stay closed");
+  eq([neighbour(list, "/root/A/2.ndpi", 0), neighbour(list, "/root/A/2.ndpi", -1)?.name, neighbour(list, "/gone.ndpi", 1)?.name], [null, "1.ndpi", "1.ndpi"], "steps");
+});
+
+/** the store, settings and platform as a test wants them, put back afterwards */
+async function atDesk(host: Partial<typeof platform>, fn: (opened: string[]) => unknown) {
+  const store = useStore.getState(), settings = useSettings.getState();
+  const real = Object.fromEntries(Object.keys(host).map((k) => [k, platform[k as keyof typeof platform]]));
+  const opened: string[] = [];
+  Object.assign(platform, host);
+  try {
+    useSettings.getState().setSection("browser", { collapsed: {}, lastFolder: null, hideOnPick: false });
+    useStore.getState().setBrowser({ root: null, scan: null, scanning: false, progress: null, error: null, query: "", collapsedDirs: [] });
+    useStore.getState().setSlide({ path: null, error: null });
+    useStore.getState().setUi({ sidebarOpen: true, toast: null });
+    useStore.setState({ openSlide: async (path) => (opened.push(path), useStore.getState().setSlide({ path, error: null })) });
+    await fn(opened);
+  } finally {
+    Object.assign(platform, real);
+    useStore.setState(store, true);
+    useSettings.setState(settings, true);
+  }
+}
+const b = () => useStore.getState().browser;
+const remembered = () => useSettings.getState().s.browser.collapsed;
+const result = (root: string, ...entries: ScanEntry[]): ScanResult => ({ root, entries, errors: [] });
+
+test("browser: choosing a folder, or cancelling", async () => {
+  let pick: string | null = null;
+  const scanned: string[] = [];
+  await atDesk({ pickFolder: async () => pick, scanFolder: async (d) => (scanned.push(d), result(d)) }, async () => {
+    await openFolder();
+    eq([b().root, scanned, useSettings.getState().s.browser.lastFolder], [null, [], null], "cancelled: nothing changes");
+    await rescan();
+    eq([scanned, b().scanning], [[], false], "no folder: nothing to rescan");
+    pick = "/course";
+    await openFolder();
+    eq([b().root, scanned], ["/course", ["/course"]], "the chosen folder is scanned");
+  });
+});
+
+test("browser: at launch a missing last folder is reported, not scanned", async () => {
+  const scanned: string[] = [];
+  let there: () => Promise<boolean> = async () => false;
+  const can = { ...platform.can, openFolder: true };
+  await atDesk({ can, pathExists: () => there(), scanFolder: async (d) => (scanned.push(d), result(d)) }, async () => {
+    useSettings.getState().setSection("browser", { lastFolder: "/usb" });
+    await openFolder("/usb", { restoring: true });
+    eq([scanned, b().root, b().scanning, b().error], [[], "/usb", false, "The last folder isn't available: /usb"], "unplugged");
+    there = async () => {
+      throw new Error("denied");
+    };
+    await openFolder("/usb", { restoring: true });
+    eq(scanned, [], "can't be checked: the same");
+    eq(useSettings.getState().s.browser.lastFolder, "/usb", "still remembered for next time");
+    there = async () => true;
+    await openFolder("/usb", { restoring: true });
+    eq([scanned, b().error], [["/usb"], null], "plugged in: opens, and the message goes");
+    there = async () => false;
+    await openFolder("/other");
+    eq(scanned, ["/usb", "/other"], "a folder the student picks is always tried, so the real error shows");
+    can.openFolder = false;
+    await openFolder("/Slide Library", { restoring: true });
+    eq(scanned.at(-1), "/Slide Library", "the web version's library isn't a folder on disk: no check");
+  });
+});
+
+test("browser: a scan shows its progress, and a late one never replaces a newer folder", async () => {
+  type P = { root: string; folders: number; found: number };
+  const listeners = new Set<(p: P) => void>();
+  const events: string[] = [];
+  const tell = (p: P) => listeners.forEach((f) => f(p));
+  const done = new Map<string, { ok: (r: ScanResult) => void; fail: (e: unknown) => void }>();
+  const settle = () => new Promise((r) => setTimeout(r, 0));
+  await atDesk(
+    {
+      listen: (async (name: string, cb: (p: P) => void) => (events.push(name), listeners.add(cb), () => void listeners.delete(cb))) as unknown as typeof platform.listen,
+      scanFolder: (dir) => new Promise((ok, fail) => done.set(dir, { ok, fail })),
+    },
+    async () => {
+      const a = openFolder("/a");
+      await settle();
+      eq([b().scanning, b().progress, b().scan], [true, { root: "/a", folders: 0, found: 0 }, null], "scanning");
+      tell({ root: "/a", folders: 3, found: 20 });
+      eq(b().progress?.found, 20, "progress");
+      tell({ root: "/elsewhere", folders: 9, found: 99 });
+      eq(b().progress?.found, 20, "of this folder only");
+      const c = openFolder("/c");
+      await settle();
+      done.get("/a")!.ok(result("/a", E("", "old.ndpi")));
+      await a;
+      eq([b().root, b().scan, b().scanning], ["/c", null, true], "the first folder's result comes too late");
+      tell({ root: "/a", folders: 4, found: 30 });
+      eq(b().progress?.found, 0, "and so does its progress");
+      done.get("/c")!.ok(result("/c", E("X", "2.ndpi"), E("", "1.ndpi")));
+      await c;
+      eq([b().scan?.entries.map((x) => x.name), b().scanning, b().progress], [["1.ndpi", "2.ndpi"], false, null], "the second one shows");
+
+      const again = rescan();
+      await settle();
+      eq([b().scan?.entries.length, b().scanning], [2, true], "a rescan keeps the list on screen");
+      const newer = rescan();
+      await settle();
+      const last = done.get("/c")!;
+      last.ok(result("/c", E("", "3.ndpi")));
+      await newer;
+      eq(b().scan?.entries.map((x) => x.name), ["3.ndpi"], "the newest scan counts");
+      const d = openFolder("/d");
+      await settle();
+      const e = openFolder("/e");
+      await settle();
+      done.get("/d")!.fail("no such folder");
+      await d;
+      eq([b().error, b().scanning], [null, true], "nor does a late error show up in another folder");
+      done.get("/e")!.fail("no such folder");
+      await e;
+      eq([b().error, b().scanning, b().progress], ["no such folder", false, null], "its own does");
+      ok(events.every((x) => x === "scan-progress"), "the event scan.rs sends");
+      void again; // superseded: its scan never ends here
+      eq(listeners.size, 1, "every finished scan stopped listening");
+    },
+  );
+});
+
+test("browser: no progress events (or none allowed): the scan still works", async () => {
+  await atDesk({ listen: () => Promise.reject(new Error("not allowed")), scanFolder: async (d) => result(d, E("", "1.ndpi")) }, async () => {
+    await openFolder("/a");
+    eq([b().scan?.entries.length, b().scanning, b().error], [1, false, null], "listed");
+  });
+});
+
+test("browser: closed folders are remembered for the last 20 folders opened", async () => {
+  await atDesk({ scanFolder: async (d) => result(d, E("B", "z.ndpi"), E("A/In", "y.ndpi")) }, async () => {
+    for (let i = 1; i <= 20; i++) {
+      await openFolder(`/${i}`);
+      setCollapsed(["B", "A", "B"]);
+    }
+    eq([b().collapsedDirs, Object.keys(remembered()).length, remembered()["/1"]], [["A", "B"], 20, ["A", "B"]], "sorted, no doubles, 20 kept");
+    await openFolder("/1"); // seen again: now the newest
+    toggleDir("B", true);
+    await openFolder("/21");
+    toggleDir("A");
+    eq([Object.keys(remembered()).length, "/2" in remembered(), remembered()["/1"], remembered()["/21"]], [20, false, ["A"], ["A"]], "the 21st pushes out the one not used for longest");
+    toggleDir("A");
+    ok(!("/21" in remembered()) && !b().collapsedDirs.length, "all open again: nothing to remember");
+    toggleDir("A", false);
+    toggleDir("A", false);
+    eq(b().collapsedDirs, ["A"], "closing a closed folder changes nothing");
+    revealDir("B");
+    eq(b().collapsedDirs, ["A"], "showing another folder leaves it closed");
+    revealDir("A/In");
+    eq(b().collapsedDirs, [], "showing something inside opens it");
+  });
+});
+
+test("browser: picking a slide opens it, shows its folder, and can hide the list", async () => {
+  await atDesk({}, async (opened) => {
+    const slide = E("Week 2/sub", "c.png");
+    const { setBrowser, setSlide } = useStore.getState();
+    setBrowser({ root: "/root", scan: result("/root", slide), collapsedDirs: ["Week 2"] });
+    openEntry(slide, { picked: true });
+    eq([opened, b().collapsedDirs, useStore.getState().ui.sidebarOpen], [[slide.path], [], true], "opened; the list stays by default");
+    openEntry(slide);
+    eq(opened.length, 1, "already open: not loaded again");
+    setSlide({ error: "damaged" });
+    openEntry(slide);
+    eq(opened.length, 2, "unless it failed: try again");
+    useSettings.getState().setSection("browser", { hideOnPick: true });
+    openEntry(slide);
+    ok(useStore.getState().ui.sidebarOpen, "reopened at launch: the list stays");
+    openEntry(slide, { picked: true });
+    ok(!useStore.getState().ui.sidebarOpen, "picked, with 'hide after picking' on: hidden");
+  });
+});
+
+test("browser: stepping at the ends says where you are", async () => {
+  await atDesk({}, async (opened) => {
+    stepSlide(1);
+    eq([opened, useStore.getState().ui.toast], [[], null], "no folder open: silence");
+    useStore.getState().setBrowser({ scan: result("/root", E("", "1.ndpi"), E("", "2.ndpi")) });
+    useStore.getState().setSlide({ path: "/root/1.ndpi" });
+    stepSlide(-1);
+    eq([opened, useStore.getState().ui.toast?.text], [[], "That was the first slide in the folder."], "at the first");
+    stepSlide(1);
+    stepSlide(1);
+    eq([opened, useStore.getState().ui.toast?.text], [["/root/2.ndpi"], "That was the last slide in the folder."], "at the last");
+  });
+});
+
+test("browser: a save updates only its own slide's badge", async () => {
+  await atDesk({}, async () => {
+    noteAnnotationsSaved("/root/1.ndpi", "/root/1.ndpi.ndpa", 1); // no folder open: nothing to update, no crash
+    useStore.getState().setBrowser({ scan: { ...result("/root", E("", "1.ndpi"), E("", "2.ndpi")), errors: ["x"] } });
+    noteAnnotationsSaved("/root/1.ndpi", "/root/1.ndpi.ndpa", 1);
+    noteAnnotationsSaved("/root/1.ndpi", null, 2);
+    const [one, two] = b().scan!.entries;
+    eq([one.annotationPath, one.annotationCount, one.size], ["/root/1.ndpi.ndpa", 2, 1000], "the count changes; where the file is stays known");
+    eq([two.annotationPath, two.annotationCount ?? null, b().scan!.errors], [null, null, ["x"]], "the rest is untouched");
+    noteAnnotationsSaved("/root/1.ndpi", "/appdata/1.ndpa", 2);
+    eq(b().scan!.entries[0].annotationPath, "/appdata/1.ndpa", "saved somewhere else: noted");
+  });
 });
 
 test("thumbs: queue limits, shares and cancels", async () => {
