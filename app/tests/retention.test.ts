@@ -159,7 +159,7 @@ const catalog = {
 };
 
 function webWorld() {
-  const store = memoryStore();
+  const store = { ...memoryStore(), lasts: async () => true }; // it stands in for the browser's storage
   const web = createWebPlatform({
     root: "/t",
     store,

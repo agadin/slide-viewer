@@ -10,6 +10,8 @@ export interface KeyValueStore {
   set(key: string, value: StoredValue): Promise<void>;
   delete(key: string): Promise<void>;
   keys(): Promise<string[]>;
+  /** false: what is stored is gone when the page closes */
+  lasts(): Promise<boolean>;
 }
 
 export function memoryStore(): KeyValueStore {
@@ -19,6 +21,7 @@ export function memoryStore(): KeyValueStore {
     set: async (k, v) => void m.set(k, v),
     delete: async (k) => void m.delete(k),
     keys: async () => [...m.keys()],
+    lasts: async () => false,
   };
 }
 
@@ -38,8 +41,8 @@ export function indexedDbStore(name = "slide-viewer"): KeyValueStore {
   const fallback = memoryStore();
   const open = () =>
     (db ??= new Promise<IDBDatabase | null>((ok) => {
-      if (typeof indexedDB === "undefined") return ok(null);
       try {
+        if (typeof indexedDB === "undefined") return ok(unavailable("missing"));
         const r = indexedDB.open(name, 1);
         r.onupgradeneeded = () => r.result.createObjectStore("files");
         r.onsuccess = () => ok(r.result);
@@ -63,6 +66,7 @@ export function indexedDbStore(name = "slide-viewer"): KeyValueStore {
   };
   let persisted = false;
   return {
+    lasts: async () => (await open()) !== null,
     async get(k) {
       if (!(await open())) return fallback.get(k);
       return ((await tx("readonly", (s) => s.get(k))) ?? undefined) as StoredValue | undefined;

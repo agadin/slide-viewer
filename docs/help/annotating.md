@@ -132,6 +132,10 @@ Annotations saved in the browser aren't tied to your name, and they're kept only
 
 When you come back after more than 7 days, a message says when your last visit was and that the annotations from it will be removed. Choose **Download all first** to get the `.zip` described above before they go, or **Remove**. Either way they're removed from the browser, and you start with no annotations. If the browser can't save your latest change to the open slide, **Download all first** removes nothing: the message says so, and you can try again or choose **Remove**. To keep your work longer, download it now and then.
 
+#### When the browser doesn't save
+
+Some browsers refuse to store anything for a website, for example in some private windows or when site data is blocked in the settings. Slide Viewer then says so when it starts and in the Annotations tab: you can annotate as usual, but **everything is gone when you close or reload the page**. Use **Download .ndpa** or **Download all** before you leave, or open the web version in a normal window with site data allowed. If you leave with annotations on a slide, the browser asks first.
+
 ## Working with NDP.view2
 
 Files go both ways. NDP.view2 opens annotations made here, and Slide Viewer opens annotations made in NDP.view2: pins, rulers, freehand outlines, circles and rectangles. Open freehand lines and arrows from NDP.view2 are shown too; arrows can be renamed, recoloured and deleted but not moved. Positions are stored in nanometres from the centre of the glass slide, as NDP.view2 does, so a pin lands on the same cell in both programs.

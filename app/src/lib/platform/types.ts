@@ -119,6 +119,8 @@ export interface Platform {
   /** when the app was last used (ms since 1970), null when never recorded */
   lastVisit(): Promise<number | null>;
   recordVisit(at: number): Promise<void>;
+  /** false: the host can't keep them (a browser that refuses storage), so they are gone when the app closes */
+  annotationsLast(): Promise<boolean>;
 
   // ---- dialogs and the shell
   /** folder picker; null when cancelled or unavailable */

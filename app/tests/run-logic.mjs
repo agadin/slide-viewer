@@ -77,7 +77,7 @@ function step(name, args) {
 
 const code =
   (await step("bundling the tests with rolldown", [
-    "node_modules/rolldown/bin/cli.mjs", "tests/logic.test.ts",
+    "node_modules/rolldown/bin/cli.mjs", "tests/logic.test.ts", "--module-types", ".css=empty",
     "--platform", "node", "--format", "esm", "--no-codeSplitting", "-o", out, "--external", "jsdom",
   ])) || (await step("loading the tests", [out, "../test-data"]));
 process.exitCode = code;

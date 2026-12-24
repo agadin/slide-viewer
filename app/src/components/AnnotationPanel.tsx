@@ -10,7 +10,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useStore } from "../lib/store";
 import { basename, platform, revealFile } from "../lib/backend";
 import { importNdpaFile } from "../lib/autosave";
-import { RETENTION_DAYS } from "../lib/retention";
+import { RETENTION_DAYS, useTemporary } from "../lib/retention";
 import { fireMenu } from "../lib/menu";
 import {
   kindLabel,
@@ -57,6 +57,7 @@ export function AnnotationPanel() {
   const showLinkOnly = useAnnUi((s) => s.showLinkOnly);
   const revealed = useAnnUi((s) => s.revealed);
   const notice = useAnnUi((s) => s.notice);
+  const temporary = useTemporary((s) => s.temporary);
   const loadError = useAnnUi((s) => s.loadError);
   const hasDescription = useStore((s) => !!s.annotations.description.trim());
   const dups = useMemo(() => duplicateTitles(items), [items]);
@@ -119,6 +120,11 @@ export function AnnotationPanel() {
       {!info.calibrated && <div className="ann-note">This slide has no pixel size, so measurements are in pixels.</div>}
       {loadError && <div className="ann-note bad">{loadError}</div>}
       {notice && <div className="ann-note warn">{notice}</div>}
+      {temporary && (
+        <div className="ann-note warn">
+          This browser doesn't let Slide Viewer save, so your annotations are <b>gone when you close or reload this page</b>. Download them before you leave.
+        </div>
+      )}
       {dupTitles.length > 0 && (
         <div className="ann-note warn" role="status">
           {dupTitles.length === 1 ? (
@@ -146,8 +152,14 @@ export function AnnotationPanel() {
       ) : listed.length === 0 && linkOnly === 0 ? (
         <p className="ann-empty">
           Press <span className="kbd">P</span> and click to place a pin, then type its title (for example <i>Q1</i>). <span className="kbd">R</span> measures,{" "}
-          <span className="kbd">F</span> <span className="kbd">C</span> <span className="kbd">B</span> draw shapes. Everything saves automatically {platform.can.saveToDisk ? "next to the slide" : "in this browser"}
-          {platform.can.annotationExpiry && <> and is removed after {RETENTION_DAYS} days without a visit</>}.
+          <span className="kbd">F</span> <span className="kbd">C</span> <span className="kbd">B</span> draw shapes.
+          {!temporary && (
+            <>
+              {" "}
+              Everything saves automatically {platform.can.saveToDisk ? "next to the slide" : "in this browser"}
+              {platform.can.annotationExpiry && <> and is removed after {RETENTION_DAYS} days without a visit</>}.
+            </>
+          )}
         </p>
       ) : (
         <ul className="ann-list" ref={listRef} aria-label="Annotations">
@@ -168,7 +180,7 @@ export function AnnotationPanel() {
 
       <div className="ann-foot">
         <span className={`ann-status ${save === "error" ? "error" : ""}`} title={saveError ?? filePath ?? ""}>
-          {save === "error" ? `Not saved: ${saveError ?? "unknown error"}` : SAVE_TEXT[save] || (filePath ? basename(filePath) : "")}
+          {save === "error" ? `Not saved: ${saveError ?? "unknown error"}` : (temporary && save === "saved" ? "Not kept after this page closes" : SAVE_TEXT[save]) || (filePath ? basename(filePath) : "")}
         </span>
         <span className="grow" />
         {platform.can.revealFile && filePath && save !== "idle" && save !== "dirty" && (

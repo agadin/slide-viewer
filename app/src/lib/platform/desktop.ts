@@ -85,6 +85,7 @@ export const platform: Platform = {
   removeStoredAnnotations: async () => 0,
   lastVisit: async () => null,
   recordVisit: async () => {},
+  annotationsLast: async () => true,
 
   // ---- dialogs and the shell
   pickFolder: async (title: string) => {
