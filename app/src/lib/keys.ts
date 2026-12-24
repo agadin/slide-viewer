@@ -230,6 +230,9 @@ export function keyAction(e: KeyLike, ctx: KeyContext = {}): KeyAction | null {
   return null;
 }
 
+/** on / off actions: a key held down does them once (auto-repeat would switch back and forth, and stop anywhere) */
+const isSwitch = (a: KeyAction) => a.kind === "tool" || a.kind === "map" || a.kind === "cursor" || a.kind === "shortcuts";
+
 /** run an action; returns false when it did nothing (so the key isn't swallowed) */
 export function runKeyAction(a: KeyAction): boolean {
   const st = useStore.getState();
@@ -357,6 +360,7 @@ export function useGlobalKeys() {
       if (characterKeyBlocked(e)) return;
       const a = keyAction(e, { cursor: !!useAnnUi.getState().kbCursor && focusOnSlide(e.target) });
       if (!a) return;
+      if (e.repeat && isSwitch(a)) return e.preventDefault();
       if (runKeyAction(a)) e.preventDefault();
     };
     window.addEventListener("keydown", onKey);
