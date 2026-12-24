@@ -132,7 +132,7 @@ impl Tiff {
         let (count_len, entry_len, next_len) = if big { (8u64, 20u64, 8u64) } else { (2, 12, 4) };
         let mut ifds = Vec::new();
         let mut seen = std::collections::HashSet::new();
-        while off != 0 && off + count_len <= len && ifds.len() < 1024 && seen.insert(off) {
+        while off != 0 && off.checked_add(count_len).is_some_and(|e| e <= len) && ifds.len() < 1024 && seen.insert(off) {
             let c = read_vec(&file, off, count_len as usize)?;
             let n = if big { u64::from_le_bytes(c.try_into().unwrap()) } else { u16::from_le_bytes([c[0], c[1]]) as u64 };
             if n > 4096 {
@@ -204,8 +204,8 @@ impl Tiff {
             return None;
         }
         let b = self.bytes(ifd, tag)?;
-        let n = u32::from_le_bytes(b[0..4].try_into().ok()?) as f64;
-        let d = u32::from_le_bytes(b[4..8].try_into().ok()?) as f64;
+        let n = u32::from_le_bytes(b.get(0..4)?.try_into().ok()?) as f64;
+        let d = u32::from_le_bytes(b.get(4..8)?.try_into().ok()?) as f64;
         (d > 0.0).then_some(n / d)
     }
 
@@ -457,11 +457,14 @@ pub fn compute_layout(areas: &[Area], tile_w: u32, tile_h: u32) -> Result<Layout
         if a.tile_w != tile_w as i64 || a.tile_h != tile_h as i64 {
             return Err(format!("tile size mismatch: TIFF {tile_w}x{tile_h}, XML {}x{}", a.tile_w, a.tile_h));
         }
-        if a.cols < 1 || a.rows < 1 || a.cols * a.rows > 1 << 22 {
+        if a.cols < 1 || a.rows < 1 || a.cols.saturating_mul(a.rows) > 1 << 22 {
             return Err(format!("bad tile grid {}x{}", a.cols, a.rows));
         }
         if a.origin_x < 0 || a.origin_y < 0 || a.origin_x % a.tile_w != 0 || a.origin_y % a.tile_h != 0 {
             return Err("area origin not on a tile boundary".into());
+        }
+        if a.origin_x.max(a.origin_y) > u32::MAX as i64 || !a.pos_x.is_finite() || !a.pos_y.is_finite() {
+            return Err("implausible area position".into());
         }
         let (cols, rows) = (a.cols as usize, a.rows as usize);
         // hx[r][c]: overlap between (c, r) and (c+1, r); vy[c][r]: between (c, r) and (c, r+1)
@@ -533,6 +536,9 @@ pub fn compute_layout(areas: &[Area], tile_w: u32, tile_h: u32) -> Result<Layout
         width = width.max(dx + p.w);
         height = height.max(dy + p.h);
         cells.extend(p.cells.iter().map(|c| Cell { x: c.x + dx, y: c.y + dy, ..*c }));
+    }
+    if width.max(height) > u32::MAX as f64 {
+        return Err(format!("implausible stitched size {width:.0} × {height:.0}"));
     }
     Ok(Layout { tile_w, tile_h, cells, width: width.ceil() as i64, height: height.ceil() as i64 })
 }
@@ -665,7 +671,7 @@ impl BifSource {
                 }
                 continue;
             };
-            if tw == 0 || th == 0 || w == 0 || h == 0 || w > u32::MAX as u64 || h > u32::MAX as u64 {
+            if tw == 0 || th == 0 || tw > 1 << 14 || th > 1 << 14 || w == 0 || h == 0 || w > u32::MAX as u64 || h > u32::MAX as u64 {
                 return Err(format!("{path}: bad level size"));
             }
             let across = w.div_ceil(tw) as u32;
@@ -831,7 +837,7 @@ impl SlideSource for BifSource {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     const REAL: &str = "/Users/alexandergadin/vscode/slide-viewer/test-data/formats/Ventana__Ventana-1.bif";
@@ -1039,6 +1045,167 @@ mod tests {
         std::fs::write(&p, file.iter().map(|b| if *b == b'S' { b'X' } else { *b }).collect::<Vec<_>>()).unwrap();
         assert!(BifSource::open(p.to_str().unwrap()).is_err());
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A value of a TIFF directory entry.
+    pub(crate) enum V {
+        Short(u16),
+        Long(u32),
+        Text(String),
+        Bytes(Vec<u8>),
+        /// field type 5
+        Rational(u32, u32),
+        /// tile data: writes both the offsets (324) and the byte counts (325)
+        Tiles(Vec<Vec<u8>>),
+        /// field type, count, value field as is
+        Raw(u16, u64, u64),
+    }
+
+    /// A little-endian TIFF, classic or BigTIFF, with these directories.
+    pub(crate) fn tiff_file(big: bool, dirs: &[Vec<(u16, V)>]) -> Vec<u8> {
+        let word = |v: u64| if big { v.to_le_bytes().to_vec() } else { (v as u32).to_le_bytes().to_vec() };
+        let mut f = if big { b"II\x2B\0\x08\0\0\0".to_vec() } else { b"II*\0".to_vec() };
+        let mut link = f.len();
+        f.extend(word(0));
+        for dir in dirs {
+            // (tag, type, count, value bytes)
+            let mut es: Vec<(u16, u16, u64, Vec<u8>)> = Vec::new();
+            for (tag, v) in dir {
+                match v {
+                    V::Short(x) => es.push((*tag, 3, 1, x.to_le_bytes().to_vec())),
+                    V::Long(x) => es.push((*tag, 4, 1, x.to_le_bytes().to_vec())),
+                    V::Text(t) => es.push((*tag, 2, t.len() as u64 + 1, t.bytes().chain([0]).collect())),
+                    V::Bytes(b) => es.push((*tag, 7, b.len() as u64, b.clone())),
+                    V::Rational(n, d) => es.push((*tag, 5, 1, [n.to_le_bytes(), d.to_le_bytes()].concat())),
+                    V::Raw(ty, n, x) => es.push((*tag, *ty, *n, word(*x))),
+                    V::Tiles(ts) => {
+                        let (mut offs, mut lens) = (Vec::new(), Vec::new());
+                        for t in ts {
+                            offs.extend(word(f.len() as u64));
+                            lens.extend((t.len() as u32).to_le_bytes());
+                            f.extend(t);
+                        }
+                        es.push((324, if big { 16 } else { 4 }, ts.len() as u64, offs));
+                        es.push((325, 4, ts.len() as u64, lens));
+                    }
+                }
+            }
+            es.sort_by_key(|e| e.0);
+            let mut body = Vec::new();
+            for (tag, ty, n, mut v) in es {
+                body.extend(tag.to_le_bytes());
+                body.extend(ty.to_le_bytes());
+                body.extend(word(n));
+                let inline = if big { 8 } else { 4 };
+                if v.len() <= inline {
+                    v.resize(inline, 0);
+                    body.extend(v);
+                } else {
+                    body.extend(word(f.len() as u64));
+                    f.extend(v);
+                }
+            }
+            let at = f.len() as u64;
+            let n = word(at).len();
+            f[link..link + n].copy_from_slice(&word(at));
+            let count = body.len() / if big { 20 } else { 12 };
+            f.extend(if big { (count as u64).to_le_bytes().to_vec() } else { (count as u16).to_le_bytes().to_vec() });
+            f.extend(body);
+            link = f.len();
+            f.extend(word(0));
+        }
+        f
+    }
+
+    /// A tile of one colour as JPEG.
+    pub(crate) fn flat_jpeg(w: u32, h: u32, c: [u8; 3]) -> Vec<u8> {
+        let img = RgbImage::from_pixel(w, h, image::Rgb(c));
+        let mut out = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 100).encode(img.as_raw(), w, h, image::ExtendedColorType::Rgb8).unwrap();
+        out
+    }
+
+    pub(crate) fn temp_file(name: &str, bytes: &[u8]) -> String {
+        let p = std::env::temp_dir().join(format!("sv-tiff-{}-{name}", std::process::id()));
+        std::fs::write(&p, bytes).unwrap();
+        p.to_string_lossy().into_owned()
+    }
+
+    fn open_bif(name: &str, bytes: &[u8]) -> Result<BifSource, String> {
+        // left in the temp folder: tiles are read from it later
+        BifSource::open(&temp_file(name, bytes))
+    }
+
+    /// A pyramid level of 16-px tiles.
+    fn level(k: u32, mag: &str, w: u32, h: u32, tiles: Vec<Vec<u8>>) -> Vec<(u16, V)> {
+        vec![
+            (TAG_WIDTH, V::Long(w)),
+            (TAG_HEIGHT, V::Long(h)),
+            (TAG_COMPRESSION, V::Short(7)),
+            (TAG_DESCRIPTION, V::Text(format!("level={k} mag={mag} quality=95"))),
+            (TAG_TILE_WIDTH, V::Short(16)),
+            (TAG_TILE_LENGTH, V::Short(16)),
+            (324, V::Tiles(tiles)),
+        ]
+    }
+
+    /// `level`'s directory with one entry replaced (or added).
+    fn with(mut d: Vec<(u16, V)>, tag: u16, v: V) -> Vec<(u16, V)> {
+        d.retain(|e| e.0 != tag);
+        d.push((tag, v));
+        d
+    }
+
+    const ISCAN: &str = r#"<iScan Magnification="40" ScanRes="0.25"/>"#;
+
+    // ---- damaged files
+
+    #[test]
+    fn empty_rational_is_no_value() {
+        let d = with(with(level(0, "40", 16, 16, vec![flat_jpeg(16, 16, [90; 3])]), TAG_XMP, V::Text("<iScan/>".into())), TAG_X_RESOLUTION, V::Raw(5, 0, 0));
+        let s = open_bif("rat.bif", &tiff_file(false, &[d])).unwrap();
+        assert!(!s.info().calibrated);
+    }
+
+    #[test]
+    fn absurd_tile_sizes_are_errors() {
+        for w in [1u64 << 32, 1 << 40, 1 << 31] {
+            let d = with(with(level(0, "40", 16, 16, vec![flat_jpeg(16, 16, [90; 3])]), TAG_XMP, V::Text(ISCAN.into())), TAG_TILE_WIDTH, V::Raw(16, 1, w));
+            assert!(open_bif("tw.bif", &tiff_file(true, &[d])).is_err(), "{w}");
+        }
+    }
+
+    #[test]
+    fn absurd_tile_grids_are_errors() {
+        let xml = dp200_xml("LEFT");
+        for (cols, rows) in [("4294967296", "4294967296"), ("9e18", "2"), ("3", "9e18")] {
+            let x = xml.replace(r#"NumRows="2" NumCols="3" Width"#, &format!(r#"NumRows="{rows}" NumCols="{cols}" Width"#));
+            assert_ne!(x, xml);
+            let e = compute_layout(&parse_encode_info(&x).unwrap(), 100, 100).unwrap_err();
+            assert!(e.contains("grid"), "{cols} × {rows}: {e}");
+        }
+        let far = xml.replace(r#"OriginX="0""#, r#"OriginX="429496729600""#);
+        assert!(compute_layout(&parse_encode_info(&far).unwrap(), 100, 100).is_err());
+    }
+
+    #[test]
+    fn absurd_stage_positions_are_errors() {
+        let one = parse_encode_info(&dp200_xml("LEFT")).unwrap().remove(0);
+        for x in [f64::NAN, f64::INFINITY, 1e300, -1e12] {
+            let two = Area { pos_x: x, ..one.clone() };
+            assert!(compute_layout(&[one.clone(), two.clone()], 100, 100).is_err(), "{x}");
+            let two = Area { pos_y: x, ..one.clone() };
+            assert!(compute_layout(&[one.clone(), two], 100, 100).is_err(), "y {x}");
+        }
+    }
+
+    #[test]
+    fn absurd_directory_offset_ends_the_list() {
+        let mut f = tiff_file(true, &[vec![(TAG_WIDTH, V::Long(7))]]);
+        let n = f.len();
+        f[n - 8..].copy_from_slice(&(u64::MAX - 3).to_le_bytes());
+        let t = Tiff::open(&temp_file("dir.tif", &f)).unwrap();
+        assert_eq!((t.ifds.len(), t.uint(0, TAG_WIDTH)), (1, Some(7)));
     }
 
     /// The DP 200 sample (joint direction LEFT) that OpenSlide rejects. `BIF_DUMP=<dir>` saves
