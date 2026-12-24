@@ -27,6 +27,7 @@ import "./a11y-keyboard.test";
 import "./a11y-visual.test";
 import "./a11y-audit.test";
 import "./keys.test";
+import "./announce.test";
 import "./colour-sampler.test";
 // ==== web-demo: platform seam ====
 import "./platform.test";

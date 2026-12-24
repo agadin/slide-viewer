@@ -61,6 +61,7 @@ export function mountAnnouncer(): () => void {
   return () => {
     for (const p of ["polite", "assertive"] as const) {
       clearTimeout(timers[p]);
+      delete timers[p]; // or announce() would go on waiting for it, and never speak again
       regions[p]?.remove();
       delete regions[p];
       pending[p] = [];
@@ -291,7 +292,7 @@ export function planeMessage(info: Pick<SlideInfo, "zPlanes">, z: number): strin
 
 /** "Rotated to 90 degrees" / "Rotation reset" */
 export const rotationMessage = (deg: number) => {
-  const d = Math.round(((deg % 360) + 360) % 360);
+  const d = Math.round(((deg % 360) + 360) % 360) % 360;
   return d === 0 ? "Rotation 0 degrees." : `Rotated to ${d} degrees.`;
 };
 
@@ -352,6 +353,8 @@ export function useAnnouncements(): void {
     let opening = false;
     /** saved once since the slide opened (later autosaves are quiet) */
     let savedOnce = false;
+    /** the last save failed: say when one works again ("saving" comes in between) */
+    let failed = false;
     let lastSave = useStore.getState().annotations.save;
 
     const zoomValue = (s: Store) => (s.slide.info?.calibrated ? s.view.magnification : s.view.umPerScreenPx ? 1 / s.view.umPerScreenPx : null);
@@ -395,9 +398,14 @@ export function useAnnouncements(): void {
 
       // ---- saving
       if (a.save !== lastSave) {
-        if (a.save === "error") announce(`Annotations not saved: ${a.saveError ?? "unknown error"}`, "assertive");
-        else if (a.save === "saved" && (lastSave === "error" || !savedOnce)) announce(lastSave === "error" ? "Annotations saved again." : "Annotations saved.");
-        if (a.save === "saved") savedOnce = true;
+        if (a.save === "error") {
+          failed = true;
+          announce(`Annotations not saved: ${a.saveError ?? "unknown error"}`, "assertive");
+        } else if (a.save === "saved") {
+          if (failed || !savedOnce) announce(failed ? "Annotations saved again." : "Annotations saved.");
+          savedOnce = true;
+          failed = false;
+        } else if (a.save === "idle") failed = false; // another slide
         lastSave = a.save;
       }
 
@@ -436,8 +444,10 @@ export function useAnnouncements(): void {
       }
 
       // ---- stain detection (the open summary includes it when it's already known)
-      if (s.filters.analysis && s.filters.analysis !== prev.filters.analysis && !opening) announce(stainMessage(s.filters.analysis));
-      if (s.filters.auto.status === "error" && prev.filters.auto.status !== "error" && s.filters.auto.error)
+      // (bySlide changes when another slide's own state comes back: that isn't news)
+      const restored = s.filters.bySlide !== prev.filters.bySlide;
+      if (s.filters.analysis && s.filters.analysis !== prev.filters.analysis && !opening && !restored) announce(stainMessage(s.filters.analysis));
+      if (!restored && s.filters.auto.status === "error" && prev.filters.auto.status !== "error" && s.filters.auto.error)
         announce(`Analysis failed: ${s.filters.auto.error}`, "assertive");
     });
 
