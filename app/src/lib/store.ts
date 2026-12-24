@@ -199,11 +199,11 @@ const backendOpen = new Set<number>();
 /** counts openSlide calls: of two images of one file picked quickly, only the last one is shown */
 let openCalls = 0;
 /**
- * Close every backend slide except the one shown. While another open is still in flight (`pending`), only
- * slides that are not the shown one are closed when that one exists; the pending open releases the rest.
+ * Close every backend slide except the one shown. While another open is still in flight (`pending`) nothing is
+ * closed: that open may be given the id of a slide that is already open, and it cleans up when it ends.
  */
 function releaseHidden(shown: number | null, pending: boolean) {
-  if (pending && shown === null) return; // the newest open hasn't finished: it will clean up when it does
+  if (pending) return;
   for (const id of [...backendOpen]) {
     if (id === shown) continue;
     backendOpen.delete(id);

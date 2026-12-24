@@ -215,6 +215,24 @@ test("two images picked quickly: the last one picked is shown, whichever opens f
   });
 });
 
+test("the same image picked twice quickly: the backend's one copy of it stays open", async () => {
+  await withSlides(async (h) => {
+    await open(h, "/m.lif");
+    // the backend gives an image that is already open the same id again
+    const done: (() => void)[] = [];
+    platform.openSlide = (path, series = 0) => new Promise((ok) => done.push(() => ok({ id: 500, path, seriesIndex: series, timePoints: [] } as unknown as SlideInfo)));
+    const p1 = st().openSlide("/m.lif", 1), p2 = st().openSlide("/m.lif", 1);
+    await tick();
+    done[0]();
+    await p1;
+    eq(h.closed, [], "nothing is closed while the second open is on its way");
+    done[1]();
+    await p2;
+    eq([st().slide.info?.id, st().slide.loading], [500, false], "it is shown");
+    eq([h.closed.length, h.closed.includes(500)], [1, false], "only the first image was closed");
+  });
+});
+
 test("closing the slide leaves nothing open", async () => {
   await withSlides(async (h) => {
     await open(h, "/a.ndpi");

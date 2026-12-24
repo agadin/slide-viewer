@@ -30,10 +30,10 @@ import "./colour-sampler.test";
 // ==== web-demo: platform seam ====
 import "./platform.test";
 import "./longpress.test";
-import "./web-platform.test";
-import "./retention.test";
 import "./web-store.test";
 import "./webtiles.test";
+import "./web-platform.test";
+import "./retention.test";
 // ==== end web-demo ====
 
 await run();
