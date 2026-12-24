@@ -829,7 +829,8 @@ mod tests {
         assert_eq!(r.open(&path("a.png"), 0).unwrap().id, a.id, "already open");
         let b = r.open(&path("b.png"), 0).unwrap();
         assert_ne!(a.id, b.id);
-        assert_ne!(r.open(&path("a.png"), 1).unwrap().id, a.id, "another image of the same file");
+        let others = [1, 2].map(|series| r.open(&path("a.png"), series).unwrap().id);
+        assert!(others[0] != a.id && others[1] != a.id && others[0] != others[1], "other images of the same file");
         assert!(r.get(a.id).unwrap().tile(9, 1, 0, 0).unwrap() == super::fixtures::window(&img, 256, 0, 44, 200));
         assert_eq!(r.info(b.id).unwrap().path, path("b.png"));
         assert!(r.close(a.id) && !r.close(a.id));
