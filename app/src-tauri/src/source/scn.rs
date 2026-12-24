@@ -739,23 +739,24 @@ mod tests {
 
     #[test]
     fn focal_planes_are_kept_apart() {
-        // three planes, listed out of order, of a green picture: bright on the right in focus (z 4), on the left
-        // below it (z 3), and nowhere above (z 6, one plane was never scanned). 1.5 µm apart.
+        // three planes, listed out of order, of a green picture: bright on the right in focus (z 4), dimmer on the
+        // left below it (z 3), and nowhere above (z 6, one plane was never scanned). 1.5 µm apart.
         let dim = |z: u32, ifd: u32| format!(r#"<dimension sizeX="32" sizeY="16" r="0" z="{z}" c="0" ifd="{ifd}"/>"#);
         let xml = |view: &str| {
             format!(r##"<scn><image><pixels sizeX="32" sizeY="16">{}{}{}</pixels><view sizeX="16000" sizeY="8000"{view}/><channel index="0" rgb="#00ff00"/></image></scn>"##, dim(6, 0), dim(3, 1), dim(4, 2))
         };
-        let dirs = || vec![dir(&[[10; 3], [10; 3]]), dir(&[[200; 3], [10; 3]]), dir(&[[10; 3], [200; 3]])];
+        let dirs = || vec![dir(&[[10; 3], [10; 3]]), dir(&[[105; 3], [10; 3]]), dir(&[[10; 3], [200; 3]])];
         let s = open_scn("z.scn", &xml(r#" spacingZ="1500""#), dirs()).unwrap();
         let planes: Vec<(u32, Option<f64>, &str)> = s.info().z_planes.iter().map(|p| (p.index, p.offset_nm, p.label.as_str())).collect();
         assert_eq!(planes, [(1, Some(-1500.0), "−1.5 µm"), (0, Some(0.0), "0 µm"), (2, Some(3000.0), "+3 µm")]);
-        let lit = |z: u32| {
-            let t = s.region(0, 0, 32, 16, 32, 16, z).unwrap();
-            [t.get_pixel(8, 8).0[1] > 200, t.get_pixel(24, 8).0[1] > 200]
-        };
-        assert_eq!([lit(0), lit(1), lit(2)], [[false, true], [true, false], [false, false]], "the same stretch for every plane");
-        let t = s.tile(crate::source::dz_max_level(32, 16), 0, 0, 1).unwrap();
-        assert!(t.get_pixel(8, 8).0[1] > 200 && t.get_pixel(24, 8).0[1] < 60);
+        // 10 to 200 in the plane that opens is black to full green, so 105 is half of it in every plane (stretched
+        // on its own, the plane below would be as bright as the one in focus)
+        let green = |t: &RgbImage| [t.get_pixel(8, 8).0[1], t.get_pixel(24, 8).0[1]];
+        let close = |a: [u8; 2], b: [u8; 2]| assert!(a[0].abs_diff(b[0]) < 6 && a[1].abs_diff(b[1]) < 6, "{a:?}, want {b:?}");
+        for (z, want) in [(0, [0, 255]), (1, [128, 0]), (2, [0, 0])] {
+            close(green(&s.region(0, 0, 32, 16, 32, 16, z).unwrap()), want);
+            close(green(&s.tile(crate::source::dz_max_level(32, 16), 0, 0, z).unwrap()), want);
+        }
         assert!(s.region(0, 0, 32, 16, 32, 16, 3).is_err(), "no fourth plane");
         // without the distance between them the planes are only numbered
         let s = open_scn("z.scn", &xml(""), dirs()).unwrap();
