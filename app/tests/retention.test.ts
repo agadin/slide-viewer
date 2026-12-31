@@ -534,6 +534,24 @@ test("retention: Download All Annotations takes the latest edits and removes not
   });
 });
 
+test("retention: Download All Annotations warns when the latest edit can't be saved", async () => {
+  await inWebApp(async ({ store, zips }) => {
+    const write = desktop.writeText;
+    desktop.writeText = () => Promise.reject(new Error("storage is full"));
+    useStore.getState().commit([...ann().items, pin("unsaved pin")]);
+    await downloadAllAnnotations();
+    const files = await zipEntries(zips[0].blob);
+    eq(files.map((f) => f.name), ["VMS104.ndpi.ndpa", "VMS292.svs.ndpa"], "what was stored is still downloaded");
+    ok(files.every((f) => !f.text.includes("unsaved pin")), "the unsaved edit is not in the .zip");
+    const toast = useStore.getState().ui.toast;
+    ok(toast?.kind === "error", "the student is warned");
+    ok(toast.text.includes("couldn't be saved") && toast.text.includes("storage is full"), "…why it is missing");
+    ok(toast.text.includes("isn't in the download") && toast.text.includes("Download .ndpa"), "…and how to get the slide's edit out");
+    ok((await store.keys()).includes("ndpa:vms104") && titles().length === 2, "nothing is removed, and the edit stays open");
+    desktop.writeText = write;
+  });
+});
+
 test("retention: visits are recorded at most once a minute, and never while the expiry question is open", async () => {
   const before = useExpiry.getState();
   const recorded: number[] = [];
