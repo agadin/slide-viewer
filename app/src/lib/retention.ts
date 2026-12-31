@@ -120,12 +120,28 @@ export function noteVisit(d: RetentionDeps = realDeps()) {
 
 const plural = (n: number) => `${n} slide${n === 1 ? "" : "s"}`;
 
+/** why the open slide's latest edit is not on disk (null when it is saved) */
+function unsavedEditReason(save: string, saveError: string | null): string | null {
+  if (save !== "error" && save !== "dirty") return null;
+  return `latest change to the open slide couldn't be saved${saveError ? ` (${saveError})` : ""}`;
+}
+
 /** "Download All Annotations" (Browser menu and footer) */
 export async function downloadAllAnnotations(): Promise<void> {
   const st = useStore.getState();
   try {
     await st.flushAll(); // the open slide's latest edits
+    const { save, saveError } = useStore.getState().annotations;
     const n = await downloadArchive();
+    const unsaved = unsavedEditReason(save, saveError);
+    if (unsaved) {
+      // the .zip is made of what the browser holds: still download the stored
+      // files, but tell the student the open slide's latest edit is missing
+      // and can still be saved with "Download .ndpa" in the Annotations tab
+      const lead = n ? `Downloaded the annotations of ${plural(n)} (.zip), but your ${unsaved}, so it isn't in the download.` : `No annotations are saved in this browser yet, and your ${unsaved}, so it isn't in the download.`;
+      st.setUi({ toast: { text: `${lead} Use Download .ndpa in the Annotations tab to download this slide's latest edit.`, kind: "error" } });
+      return;
+    }
     st.setUi({ toast: { text: n ? `Downloaded the annotations of ${plural(n)} (.zip)` : "No annotations are saved in this browser yet.", kind: "info" } });
   } catch (e) {
     st.setUi({ toast: { text: `Couldn't download the annotations: ${e instanceof Error ? e.message : e}`, kind: "error" } });
@@ -142,12 +158,13 @@ export async function answerExpiry(downloadFirst: boolean): Promise<void> {
     // the open slide's latest edits belong in the .zip, and a save still under way must not land after the removal
     await st.flushAll();
     const { save, saveError } = useStore.getState().annotations;
-    if (downloadFirst && (save === "error" || save === "dirty")) {
+    const unsaved = unsavedEditReason(save, saveError);
+    if (downloadFirst && unsaved) {
       // the .zip is made of what the browser holds, so it lacks the latest edit: don't remove anything yet
       await downloadArchive();
       useExpiry.setState({
         busy: false,
-        problem: `Your latest change to the open slide couldn't be saved${saveError ? ` (${saveError})` : ""}, so it isn't in the download. Nothing has been removed. Try again, or choose Remove to go on without it.`,
+        problem: `Your ${unsaved}, so it isn't in the download. Nothing has been removed. Try again, or choose Remove to go on without it.`,
       });
       return;
     }

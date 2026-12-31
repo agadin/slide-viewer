@@ -123,7 +123,7 @@ The web version of Slide Viewer shows the course's slide library in your browser
 
 - **Download .ndpa** (at the bottom of the Annotations tab) saves the slide's annotations and description as an `.ndpa` file, named after the slide (`VMS104.ndpi.ndpa`). It opens in NDP.view2 and in the desktop app.
 - **Import .ndpa…** loads an `.ndpa` file from your computer onto the open slide, replacing the annotations and description it has. It asks first if there is something to replace.
-- **Download all** (at the bottom of the slide list, or **Download All Annotations (.zip)** in the menu under the library's name at the top of it) saves the annotations of every slide in one `.zip` file, with one `.ndpa` file per slide (`VMS104.ndpi.ndpa`, …). Unzip it to open them in NDP.view2 or the desktop app, or to import them here again.
+- **Download all** (at the bottom of the slide list, or **Download All Annotations (.zip)** in the menu under the library's name at the top of it) saves the annotations of every slide in one `.zip` file, with one `.ndpa` file per slide (`VMS104.ndpi.ndpa`, …). Unzip it to open them in NDP.view2 or the desktop app, or to import them here again. If the browser can’t save the latest change to the open slide, the .zip still downloads the stored annotations but says the edit isn’t included; use **Download .ndpa** to get the slide’s latest edit out.
 - Snapshots download as PNG files. Only the slides in the library can be opened, each with one focal plane.
 
 #### Kept for 7 days
